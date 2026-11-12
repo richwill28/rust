@@ -578,6 +578,17 @@ impl<'a, 'tcx> TypeChecker<'a, 'tcx> {
     /// Check if src can be assigned into dest.
     /// This is not precise, it will accept some incorrect assignments.
     fn mir_assign_valid_types(&self, src: Ty<'tcx>, dest: Ty<'tcx>) -> bool {
+        // We don't want views in the runtime.
+        let (src, dest) = if crate::erase_views::enabled(self.tcx.sess)
+            && self.body.phase >= MirPhase::Runtime(RuntimePhase::PostCleanup)
+        {
+            (
+                crate::erase_views::runtime_ty(self.tcx, src),
+                crate::erase_views::runtime_ty(self.tcx, dest),
+            )
+        } else {
+            (src, dest)
+        };
         // Fast path before we normalize.
         if src == dest {
             // Equal types, all is good.

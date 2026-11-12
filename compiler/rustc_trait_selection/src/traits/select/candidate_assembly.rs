@@ -88,6 +88,18 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
                     // `Pointee` is automatically implemented for every type.
                     candidates.vec.push(BuiltinCandidate);
                 }
+                Some(LangItem::Unpin)
+                    if matches!(
+                        obligation.self_ty().skip_binder().kind(),
+                        ty::Ref(_, _, _, Some(_))
+                    ) =>
+                {
+                    // A view restricts access to the referent, not movement of the
+                    // reference itself. Like ordinary references, view references
+                    // are Unpin even when their referent is not. The ordinary
+                    // reference impls in core do not match a partial view.
+                    candidates.vec.push(BuiltinCandidate);
+                }
                 Some(LangItem::Sized) => {
                     self.assemble_builtin_sized_candidate(
                         obligation.predicate.self_ty().skip_binder(),

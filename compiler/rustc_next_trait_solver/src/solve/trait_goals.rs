@@ -203,6 +203,17 @@ where
             return Err(NoSolution);
         }
 
+        // View references are Unpin independently of their referent, just like
+        // ordinary references. Handle this before core's ordinary reference
+        // impls disqualify structural candidates without matching the view.
+        if cx.is_trait_lang_item(goal.predicate.def_id(), SolverTraitLangItem::Unpin)
+            && matches!(goal.predicate.self_ty().kind(), ty::Ref(_, _, _, Some(_)))
+        {
+            return ecx
+                .probe_builtin_trait_candidate(BuiltinImplSource::Misc)
+                .enter(|ecx| ecx.evaluate_added_goals_and_make_canonical_response(Certainty::Yes));
+        }
+
         if let Some(result) = ecx.disqualify_auto_trait_candidate_due_to_possible_impl(goal) {
             return result;
         }

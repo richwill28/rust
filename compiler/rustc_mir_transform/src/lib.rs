@@ -142,6 +142,7 @@ declare_passes! {
     pub mod dump_mir : Marker;
     mod early_otherwise_branch : EarlyOtherwiseBranch;
     mod erase_deref_temps : EraseDerefTemps;
+    mod erase_views : EraseViews;
     mod elaborate_box_derefs : ElaborateBoxDerefs;
     mod elaborate_drops : ElaborateDrops;
     mod function_item_references : FunctionItemReferences;
@@ -704,6 +705,7 @@ pub(crate) fn run_optimization_passes<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'
             &lower_slice_len::LowerSliceLenCalls,
             // Perform instsimplify before inline to eliminate some trivial calls (like clone
             // shims).
+            &erase_views::EraseViews,
             &instsimplify::InstSimplify::BeforeInline,
             // Perform inlining of `#[rustc_force_inline]`-annotated callees.
             &inline::ForceInline,
@@ -726,6 +728,7 @@ pub(crate) fn run_optimization_passes<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'
             // After simplifycfg, it allows us to discover new opportunities for peephole
             // optimizations. This invalidates CFG caches, so avoid putting between
             // `ReferencePropagation` and `GVN` which both use the dominator tree.
+            &erase_views::EraseViews,
             &instsimplify::InstSimplify::AfterSimplifyCfg,
             // After `InstSimplify-after-simplifycfg` with `-Zub_checks=false`, simplify
             // ```
