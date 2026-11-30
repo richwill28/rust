@@ -12,5 +12,4 @@ fn main() {
     let mut p = Pair(0, 0);
     let _ = conflicting_borrows_28(&mut p, &mut p);
     //~^ ERROR cannot borrow
-    //~| ERROR cannot borrow
 }

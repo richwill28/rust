@@ -139,6 +139,13 @@ where
         self.infcx.cx()
     }
 
+    fn ignore_reference_views(&self) -> bool {
+        matches!(
+            self.infcx.typing_mode(),
+            ty::TypingMode::Coherence { ignore_reference_views: true }
+        )
+    }
+
     fn relate_item_args(
         &mut self,
         item_def_id: I::DefId,

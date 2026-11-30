@@ -1,0 +1,37 @@
+error[E0594]: cannot assign to `*fields.shared`, which is behind a `&` reference
+  --> $DIR/view-field-reference-mutability-denied.rs:11:5
+   |
+LL |     *fields.shared = 1;
+   |     ^^^^^^^^^^^^^^^^^^ cannot assign
+   |
+help: consider changing this to be mutable
+   |
+LL |     pub shared: &'a mut i32,
+   |                     +++
+
+error[E0596]: cannot borrow `*fields.shared` as mutable, as it is behind a `&` reference
+  --> $DIR/view-field-reference-mutability-denied.rs:15:13
+   |
+LL |     let _ = &mut *fields.shared;
+   |             ^^^^^^^^^^^^^^^^^^^ cannot borrow as mutable
+   |
+help: consider changing this to be mutable
+   |
+LL |     pub shared: &'a mut i32,
+   |                     +++
+
+error[E0594]: cannot assign to `fields.slice[_]`, which is behind a `&` reference
+  --> $DIR/view-field-reference-mutability-denied.rs:19:5
+   |
+LL |     fields.slice[0] = 1;
+   |     ^^^^^^^^^^^^^^^^^^^ cannot assign
+   |
+help: consider changing this to be mutable
+   |
+LL |     pub slice: &'a mut [i32],
+   |                    +++
+
+error: aborting due to 3 previous errors
+
+Some errors have detailed explanations: E0594, E0596.
+For more information about an error, try `rustc --explain E0594`.

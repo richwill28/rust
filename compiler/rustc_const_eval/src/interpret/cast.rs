@@ -74,29 +74,20 @@ impl<'tcx, M: Machine<'tcx>> InterpCx<'tcx, M> {
                 bug!("{cast_kind:?} casts are for borrowck only, not runtime MIR");
             }
 
-            CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer, _) => {
-                // All reifications must be monomorphic, bail out otherwise.
-                ensure_monomorphic_enough(*self.tcx, src.layout.ty)?;
-
-                // The src operand does not matter, just its type
-                match *src.layout.ty.kind() {
-                    ty::FnDef(def_id, args) => {
-                        let instance = {
-                            let _trace = enter_trace_span!(M, resolve::resolve_for_fn_ptr, ?def_id);
-                            ty::Instance::resolve_for_fn_ptr(
-                                *self.tcx,
-                                self.typing_env,
-                                def_id,
-                                args,
-                            )
-                            .ok_or_else(|| err_inval!(TooGeneric))?
-                        };
-
-                        let fn_ptr = self.fn_ptr(FnVal::Instance(instance));
-                        self.write_pointer(fn_ptr, dest)?;
-                    }
-                    _ => span_bug!(self.cur_span(), "reify fn pointer on {}", src.layout.ty),
-                }
+            CastKind::PointerCoercion(
+                coercion @ (PointerCoercion::ReifyFnPointer | PointerCoercion::ReifyViewReceiver),
+                _,
+            ) => {
+                let fn_ty = src.layout.ty;
+                ensure_monomorphic_enough(*self.tcx, fn_ty)?;
+                let instance = {
+                    let _trace = enter_trace_span!(M, resolve::reify_fn, ?fn_ty);
+                    coercion
+                        .reify_fn(*self.tcx, self.typing_env, fn_ty)
+                        .ok_or_else(|| err_inval!(TooGeneric))?
+                };
+                let fn_ptr = self.fn_ptr(FnVal::Instance(instance));
+                self.write_pointer(fn_ptr, dest)?;
             }
 
             CastKind::PointerCoercion(PointerCoercion::UnsafeFnPointer, _) => {

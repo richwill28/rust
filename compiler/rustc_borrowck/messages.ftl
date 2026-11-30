@@ -294,3 +294,6 @@ borrowck_var_second_borrow_by_use_place_in_closure =
 
 borrowck_var_second_borrow_by_use_place_in_coroutine =
     second borrow occurs due to use of {$place} in coroutine
+
+borrowck_view_access_denied = access is not permitted by reference type `{$reference_ty}`
+    .label = this access exceeds the view's permissions

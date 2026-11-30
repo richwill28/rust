@@ -75,7 +75,7 @@ where
             // In intercrate mode, this is ambiguous. But outside of intercrate,
             // it's not a real impl.
             (ty::ImplPolarity::Reservation, _) => match ecx.typing_mode() {
-                TypingMode::Coherence => Certainty::AMBIGUOUS,
+                TypingMode::Coherence { .. } => Certainty::AMBIGUOUS,
                 TypingMode::Analysis { .. }
                 | TypingMode::Borrowck { .. }
                 | TypingMode::PostBorrowckAnalysis { .. }
@@ -203,10 +203,10 @@ where
             return Err(NoSolution);
         }
 
-        // View references are Unpin independently of their referent, just like
-        // ordinary references. Handle this before core's ordinary reference
-        // impls disqualify structural candidates without matching the view.
-        if cx.is_trait_lang_item(goal.predicate.def_id(), SolverTraitLangItem::Unpin)
+        // Check views first. The impls for ordinary references in `core` would otherwise
+        // rule out the built-in candidate, even though those impls cannot match a view.
+        if (cx.is_trait_lang_item(goal.predicate.def_id(), SolverTraitLangItem::Unpin)
+            || cx.is_trait_lang_item(goal.predicate.def_id(), SolverTraitLangItem::Freeze))
             && matches!(goal.predicate.self_ty().kind(), ty::Ref(_, _, _, Some(_)))
         {
             return ecx
@@ -365,6 +365,7 @@ where
         ecx: &mut EvalCtxt<'_, D>,
         goal: Goal<I, Self>,
         goal_kind: ty::ClosureKind,
+        expected_args: I::Ty,
     ) -> Result<Candidate<I>, NoSolution> {
         if goal.predicate.polarity != ty::PredicatePolarity::Positive {
             return Err(NoSolution);
@@ -376,6 +377,7 @@ where
                 cx,
                 goal.predicate.self_ty(),
                 goal_kind,
+                || expected_args,
             )? {
                 Some(a) => a,
                 None => {
@@ -405,6 +407,7 @@ where
         ecx: &mut EvalCtxt<'_, D>,
         goal: Goal<I, Self>,
         goal_kind: ty::ClosureKind,
+        expected_args: I::Ty,
     ) -> Result<Candidate<I>, NoSolution> {
         if goal.predicate.polarity != ty::PredicatePolarity::Positive {
             return Err(NoSolution);
@@ -418,6 +421,7 @@ where
                 goal_kind,
                 // This region doesn't matter because we're throwing away the coroutine type
                 Region::new_static(cx),
+                || expected_args,
             )?;
         let AsyncCallableRelevantTypes {
             tupled_inputs_ty,
@@ -806,7 +810,7 @@ where
             Err(NoSolution) => vec![],
         };
 
-        ecx.probe(|_| ProbeKind::UnsizeAssembly).enter(|ecx| {
+        ecx.probe(|_| ProbeKind::NormalizedNonSelfTyAssembly).enter(|ecx| {
             let a_ty = goal.predicate.self_ty();
             // We need to normalize the b_ty since it's matched structurally
             // in the other functions below.
@@ -1340,7 +1344,7 @@ where
     /// unsoundness should be lifetime dependent user-written impls.
     pub(super) fn unsound_prefer_builtin_dyn_impl(&mut self, candidates: &mut Vec<Candidate<I>>) {
         match self.typing_mode() {
-            TypingMode::Coherence => return,
+            TypingMode::Coherence { .. } => return,
             TypingMode::Analysis { .. }
             | TypingMode::Borrowck { .. }
             | TypingMode::PostBorrowckAnalysis { .. }
@@ -1372,7 +1376,7 @@ where
         mut candidates: Vec<Candidate<I>>,
         failed_candidate_info: FailedCandidateInfo,
     ) -> Result<(CanonicalResponse<I>, Option<TraitGoalProvenVia>), NoSolution> {
-        if let TypingMode::Coherence = self.typing_mode() {
+        if let TypingMode::Coherence { .. } = self.typing_mode() {
             return if let Some((response, _)) = self.try_merge_candidates(&candidates) {
                 Ok((response, Some(TraitGoalProvenVia::Misc)))
             } else {
@@ -1518,7 +1522,7 @@ where
                         return Some(self.forced_ambiguity(MaybeCause::Ambiguity));
                     }
                 }
-                TypingMode::Coherence
+                TypingMode::Coherence { .. }
                 | TypingMode::PostAnalysis
                 | TypingMode::Borrowck { defining_opaque_types: _ }
                 | TypingMode::PostBorrowckAnalysis { defined_opaque_types: _ } => {}

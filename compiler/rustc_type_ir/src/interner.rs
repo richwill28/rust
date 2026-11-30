@@ -272,6 +272,17 @@ pub trait Interner:
         def_id: Self::FunctionId,
     ) -> ty::EarlyBinder<Self, ty::Binder<Self, ty::FnSig<Self>>>;
 
+    /// Signature used by the built-in `Fn` traits for this argument tuple.
+    /// A language with receiver views can expose a method through a full receiver.
+    fn fn_item_sig_for_args(
+        self,
+        _def_id: Self::FunctionId,
+        sig: ty::FnSig<Self>,
+        _args: impl FnOnce() -> Self::Ty,
+    ) -> ty::FnSig<Self> {
+        sig
+    }
+
     fn coroutine_movability(self, def_id: Self::CoroutineId) -> Movability;
 
     fn coroutine_for_closure(self, def_id: Self::CoroutineClosureId) -> Self::CoroutineId;

@@ -398,7 +398,7 @@ impl<'a, 'tcx> LoanInvalidationsGenerator<'a, 'tcx> {
         _is_local_mutation_allowed: LocalMutationIsAllowed,
     ) {
         let (sd, rw) = kind;
-        // note: not doing check_access_permissions checks because they don't generate invalidates
+        // The main borrow checker checks mutability and view permissions separately.
         self.check_access_for_conflict(location, place, sd, rw);
     }
 
@@ -421,7 +421,17 @@ impl<'a, 'tcx> LoanInvalidationsGenerator<'a, 'tcx> {
             self.borrow_set,
             |_| true,
             |this, borrow_index, borrow| {
-                match (rw, borrow.kind) {
+                // Reading a shared entry leaves the loan valid even if other entries are mutable.
+                let borrow_kind = crate::places_conflict::borrow_kind_for_access(
+                    this.tcx,
+                    this.body,
+                    borrow.borrowed_place,
+                    borrow.kind,
+                    borrow.view,
+                    place.as_ref(),
+                    sd,
+                );
+                match (rw, borrow_kind) {
                     // Obviously an activation is compatible with its own
                     // reservation (or even prior activating uses of same
                     // borrow); so don't check if they interfere.

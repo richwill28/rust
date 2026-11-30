@@ -460,7 +460,7 @@ pub(crate) fn transform_instance<'tcx>(
 
 fn default_or_shim<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> Option<DefId> {
     match instance.def {
-        ty::InstanceKind::Item(def_id) | ty::InstanceKind::FnPtrShim(def_id, _) => {
+        ty::InstanceKind::Item(def_id) | ty::InstanceKind::FnPtrShim(def_id, ..) => {
             tcx.opt_associated_item(def_id).map(|item| item.def_id)
         }
         _ => None,

@@ -1,0 +1,58 @@
+error[E0308]: mismatched types
+  --> $DIR/callback-view-incompatible.rs:32:32
+   |
+LL |     let _: fn(&Other) -> i32 = S::read;
+   |            -----------------   ^^^^^^^ expected fn pointer, found fn item
+   |            |
+   |            expected due to this
+   |
+   = note: expected fn pointer `for<'a> fn(&'a Other) -> _`
+                 found fn item `for<'a> fn(&'a {a}S) -> _ {S::read}`
+
+error[E0308]: mismatched types
+  --> $DIR/callback-view-incompatible.rs:33:21
+   |
+LL |     let _: fn(&S) = S::write;
+   |            ------   ^^^^^^^^ types differ in mutability
+   |            |
+   |            expected due to this
+   |
+   = note: expected fn pointer `for<'a> fn(&'a S)`
+                 found fn item `for<'a> fn(&'a mut {mut a}S) {S::write}`
+
+error[E0308]: mismatched types
+  --> $DIR/callback-view-incompatible.rs:34:32
+   |
+LL |     let _: fn(&{b} S) -> i32 = S::read;
+   |            -----------------   ^^^^^^^ expected fn pointer, found fn item
+   |            |
+   |            expected due to this
+   |
+   = note: expected fn pointer `for<'a> fn(&'a {b}S) -> _`
+                 found fn item `for<'a> fn(&'a {a}S) -> _ {S::read}`
+
+error[E0308]: mismatched types
+  --> $DIR/callback-view-incompatible.rs:35:37
+   |
+LL |     let _: fn(&S) -> &'static i32 = S::get;
+   |            ----------------------   ^^^^^^ one type is more general than the other
+   |            |
+   |            expected due to this
+   |
+   = note: expected fn pointer `for<'a> fn(&'a S) -> &'static _`
+                 found fn item `for<'a> fn(&'a {a}S) -> &'a _ {S::get}`
+
+error[E0308]: mismatched types
+  --> $DIR/callback-view-incompatible.rs:36:22
+   |
+LL |     let _: fn(&&S) = nested;
+   |            -------   ^^^^^^ expected fn pointer, found fn item
+   |            |
+   |            expected due to this
+   |
+   = note: expected fn pointer `for<'a, 'b> fn(&'a &'b S)`
+                 found fn item `for<'a, 'b> fn(&'a &'b {a}S) {nested}`
+
+error: aborting due to 5 previous errors
+
+For more information about this error, try `rustc --explain E0308`.

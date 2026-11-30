@@ -75,7 +75,8 @@ fn make_shim<'tcx>(tcx: TyCtxt<'tcx>, instance: ty::InstanceKind<'tcx>) -> Body<
             let adjustment = Adjustment::Deref { source: DerefSource::MutPtr };
             build_call_shim(tcx, instance, Some(adjustment), CallKind::Direct(def_id))
         }
-        ty::InstanceKind::FnPtrShim(def_id, ty) => {
+        ty::InstanceKind::FnPtrShim(def_id, args) => {
+            let ty = args.type_at(0);
             let trait_ = tcx.parent(def_id);
             // Supports `Fn` or `async Fn` traits.
             let adjustment = match tcx
@@ -543,7 +544,10 @@ fn build_clone_shim<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, self_ty: Ty<'tcx>) -
     let src = tcx.mk_place_deref(Place::from(Local::new(1 + 0)));
 
     match self_ty.kind() {
-        ty::FnDef(..) | ty::FnPtr(..) => builder.copy_shim(),
+        // Cloning a shared view copies the reference to the same fields.
+        ty::FnDef(..) | ty::FnPtr(..) | ty::Ref(_, _, hir::Mutability::Not, Some(_)) => {
+            builder.copy_shim()
+        }
         ty::Closure(_, args) => builder.tuple_like_shim(dest, src, args.as_closure().upvar_tys()),
         ty::CoroutineClosure(_, args) => {
             builder.tuple_like_shim(dest, src, args.as_coroutine_closure().upvar_tys())
@@ -804,20 +808,30 @@ fn build_call_shim<'tcx>(
     rcvr_adjustment: Option<Adjustment>,
     call_kind: CallKind<'tcx>,
 ) -> Body<'tcx> {
-    // `FnPtrShim` contains the fn pointer type that a call shim is being built for - this is used
-    // to instantiate into the signature of the shim. It is not necessary for users of this
-    // MIR body to perform further instantiations (see `InstanceKind::has_polymorphic_mir_body`).
-    let (sig_args, untuple_args) = if let ty::InstanceKind::FnPtrShim(_, ty) = instance {
-        let sig = tcx.instantiate_bound_regions_with_erased(ty.fn_sig(tcx));
-
-        let untuple_args = sig.inputs();
-
-        // Create substitutions for the `Self` and `Args` generic parameters of the shim body.
-        let arg_tup = Ty::new_tup(tcx, untuple_args);
-
-        (Some([ty.into(), arg_tup.into()]), Some(untuple_args))
-    } else {
-        (None, None)
+    // The `Fn` trait passes its arguments in a tuple. Use the caller's tuple
+    // when a method accepts a narrower receiver than the callback requires.
+    let (sig_args, untuple_args, tuple_receiver_view) = match instance {
+        ty::InstanceKind::FnPtrShim(_, args) => {
+            let fn_ty = args.type_at(0);
+            let call_args = args.type_at(1);
+            let fn_sig = tcx.instantiate_bound_regions_with_erased(fn_ty.fn_sig(tcx));
+            if let ty::FnDef(method, _) = *fn_ty.kind()
+                && let ty::Tuple(fields) = *call_args.kind()
+                && let Some(receiver) = fields.first()
+                && tcx.view_receiver_adapter_sig(method, fn_sig, *receiver).is_some()
+            {
+                (
+                    Some([fn_ty.into(), call_args.into()]),
+                    Some(fields.as_slice()),
+                    Some(fn_sig.inputs()[0]),
+                )
+            } else {
+                let inputs = fn_sig.inputs();
+                let tuple = Ty::new_tup(tcx, inputs);
+                (Some([fn_ty.into(), tuple.into()]), Some(inputs), None)
+            }
+        }
+        _ => (None, None, None),
     };
 
     let def_id = instance.def_id();
@@ -830,6 +844,15 @@ fn build_call_shim<'tcx>(
         sig.instantiate(tcx, &sig_args)
     } else {
         sig.instantiate_identity()
+    };
+
+    let view_receiver = match instance {
+        ty::InstanceKind::ReifyShim(_, Some(ty::ReifyReason::ViewReceiver)) => {
+            let receiver = sig.inputs()[0];
+            sig = tcx.full_view_receiver_sig(sig).unwrap();
+            Some(receiver)
+        }
+        _ => tuple_receiver_view,
     };
 
     if let CallKind::Indirect(fnty) = call_kind {
@@ -948,6 +971,27 @@ fn build_call_shim<'tcx>(
         args.extend(untuple_args.iter().enumerate().map(|(i, ity)| {
             Operand::Move(tcx.mk_place_field(Place::from(tuple_arg), FieldIdx::new(i), *ity))
         }));
+    }
+
+    if let Some(receiver) = view_receiver {
+        // Reborrow the method's first argument with its declared view. For a
+        // function pointer the original argument is a local; for `Fn` it is
+        // the first field of the argument tuple.
+        let ty::Ref(region, _, mutability, view) = *receiver.kind() else { unreachable!() };
+        let kind = match mutability {
+            hir::Mutability::Mut => BorrowKind::Mut { kind: MutBorrowKind::Default },
+            hir::Mutability::Not => BorrowKind::Shared,
+        };
+        let local = local_decls.push(LocalDecl::new(receiver, span));
+        let source = tcx.mk_place_deref(args[0].place().unwrap());
+        statements.push(Statement::new(
+            source_info,
+            StatementKind::Assign(Box::new((
+                Place::from(local),
+                Rvalue::Ref(region, kind, source, view.map(|v| tcx.ty_view_to_mir_view(v))),
+            ))),
+        ));
+        args[0] = Operand::Move(Place::from(local));
     }
 
     let n_blocks = if let Some(Adjustment::RefMut) = rcvr_adjustment { 5 } else { 2 };

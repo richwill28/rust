@@ -814,13 +814,8 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                         let mut possible_descendant = possible_descendant.clone();
                         let backup_path_expr_id = updated_capture_info.path_expr_id;
 
-                        // Promote the descendant's None view to a symbolic ViewField so that
-                        // direct field accesses inside the closure contribute their paths to
-                        // the ancestor's view rather than wiping it out.
-                        // Only attempt promotion when the ancestor currently holds a view
-                        // restriction; if it has None, the union will be None regardless,
-                        // so there is no benefit and we avoid any interference with
-                        // non-view-typed closures.
+                        // Translate the descendant's view before truncating its path.
+                        // An unrestricted ancestor already covers every descendant.
                         if matches!(updated_capture_info.capture_kind, ty::UpvarCapture::ByRef(_, Some(_))) {
                             possible_descendant.info.capture_kind = try_promote_descendant_to_view(
                                 self.tcx,
@@ -870,13 +865,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                             ancestor_found = true;
                             let backup_path_expr_id = possible_ancestor.info.path_expr_id;
 
-                            // Promote the descendant's None view to a symbolic ViewField so that
-                            // direct field accesses inside the closure contribute their paths to
-                            // the ancestor's view rather than wiping it out.
-                            // Only attempt promotion when the ancestor currently holds a view
-                            // restriction; if it has None, the union will be None regardless,
-                            // so there is no benefit and we avoid any interference with
-                            // non-view-typed closures.
+                            // Express the new capture in terms of the existing ancestor's fields.
                             if matches!(possible_ancestor.info.capture_kind, ty::UpvarCapture::ByRef(_, Some(_))) {
                                 updated_capture_info.capture_kind = try_promote_descendant_to_view(
                                     self.tcx,
@@ -2448,22 +2437,85 @@ fn migration_suggestion_for_2229(
     (migration_string, migrated_variables_concat)
 }
 
-/// Helper function to determine if we need to escalate CaptureKind from
-/// CaptureInfo A to B and returns the escalated CaptureInfo.
-/// (Note: CaptureInfo contains CaptureKind and an expression that led to capture it in that way)
+/// Expresses a borrowed descendant's field paths relative to its ancestor.
 ///
-/// If both `CaptureKind`s are considered equivalent, then the CaptureInfo is selected based
-/// on the `CaptureInfo` containing an associated `capture_kind_expr_id`.
+/// Borrowing `inner` with view `{x}` contributes `inner.x` to the ancestor's view.
+/// If the path crosses a dereference or another projection a view cannot name,
+/// the capture borrows the whole ancestor.
+fn try_promote_descendant_to_view<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ancestor_proj_len: usize,
+    descendant_place: &Place<'tcx>,
+    descendant_capture_kind: UpvarCapture<'tcx>,
+) -> UpvarCapture<'tcx> {
+    let UpvarCapture::ByRef(bk, view) = descendant_capture_kind else {
+        return descendant_capture_kind;
+    };
+    let relative_projs = &descendant_place.projections[ancestor_proj_len..];
+    if relative_projs.is_empty() {
+        return descendant_capture_kind;
+    }
+
+    let mut prefix = Vec::with_capacity(relative_projs.len());
+    for (k, proj) in relative_projs.iter().enumerate() {
+        let ProjectionKind::Field(field_idx, variant_idx) = proj.kind else {
+            return UpvarCapture::ByRef(bk, None);
+        };
+        let ty::Adt(def, _) = descendant_place.ty_before_projection(ancestor_proj_len + k).kind()
+        else {
+            return UpvarCapture::ByRef(bk, None);
+        };
+        if !def.is_struct() {
+            return UpvarCapture::ByRef(bk, None);
+        }
+        prefix.push(def.variant(variant_idx).fields[field_idx].name);
+    }
+
+    let fields = match view {
+        None => {
+            vec![ty::ViewField { path: tcx.arena.alloc_slice(&prefix), mutbl: bk.to_mutbl_lossy() }]
+        }
+        Some(view) => view
+            .iter()
+            .map(|field| {
+                let mut path = prefix.clone();
+                path.extend_from_slice(field.path);
+                ty::ViewField { path: tcx.arena.alloc_slice(&path), mutbl: field.mutbl }
+            })
+            .collect(),
+    };
+    UpvarCapture::ByRef(bk, Some(tcx.mk_view_fields(&fields)))
+}
+
+/// Returns a view that covers both captures. An unrestricted capture requires the whole place.
+fn merge_capture_views<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    a: Option<ty::View<'tcx>>,
+    b: Option<ty::View<'tcx>>,
+) -> Option<ty::View<'tcx>> {
+    let (Some(a), Some(b)) = (a, b) else { return None };
+    if a == b {
+        return Some(a);
+    }
+    let mut fields: Vec<_> = a.iter().chain(b.iter()).collect();
+    // Keep the shorter path when two entries overlap. For example, merging
+    // `inner` with `mut inner.x` requires `mut inner` to cover both accesses.
+    fields.sort_by_key(|field| field.path.len());
+    let mut merged: Vec<ty::ViewField<'tcx>> = Vec::new();
+    for field in fields {
+        if let Some(ancestor) = merged.iter_mut().find(|other| field.path.starts_with(other.path)) {
+            ancestor.mutbl = ancestor.mutbl.max(field.mutbl);
+        } else {
+            merged.push(field);
+        }
+    }
+    Some(tcx.mk_view_fields(&merged))
+}
+
+/// Combines the capture kinds required by two uses and merges their views when both borrow.
 ///
-/// It is the caller's duty to figure out which path_expr_id to use.
-///
-/// If both the CaptureKind and Expression are considered to be equivalent,
-/// then `CaptureInfo` A is preferred. This can be useful in cases where we want to prioritize
-/// expressions reported back to the user as part of diagnostics based on which appears earlier
-/// in the closure. This can be achieved simply by calling
-/// `determine_capture_info(existing_info, current_info)`. This works out because the
-/// expressions that occur earlier in the closure body than the current expression are processed before.
-/// Consider the following example
+/// For equivalent captures, prefer the first use that explains the capture kind.
+/// For example, both writes below need a mutable borrow, so diagnostics point to `E1`.
 /// ```rust,no_run
 /// struct Point { x: i32, y: i32 }
 /// let mut p = Point { x: 10, y: 10 };
@@ -2476,69 +2528,6 @@ fn migration_suggestion_for_2229(
 ///     p.x += 10; // E2
 /// };
 /// ```
-/// `CaptureKind` associated with both `E1` and `E2` will be ByRef(MutBorrow),
-/// and both have an expression associated, however for diagnostics we prefer reporting
-/// `E1` since it appears earlier in the closure body. When `E2` is being processed we
-/// would've already handled `E1`, and have an existing capture_information for it.
-/// Calling `determine_capture_info(existing_info_e1, current_info_e2)` will return
-/// `existing_info_e1` in this case, allowing us to point to `E1` in case of diagnostics.
-
-/// When a place with no view restriction (`ByRef(bk, None)`) is being absorbed into an
-/// ancestor place that may carry a view restriction, attempt to express the descendant's
-/// access as a view-field at the ancestor's granularity.
-///
-/// Example: ancestor `*self` (projections.len() == 1), descendant `*self/header_dirty`
-/// (`ByRef(Mutable, None)`) -> returns `ByRef(Mutable, Some({mut header_dirty}))`.
-///
-/// This allows `determine_capture_info` to union the two views instead of falling back
-/// to a full (unrestricted) borrow when the ancestor carries a view restriction.
-///
-/// Returns the original `descendant_capture_kind` unchanged when:
-/// - the capture kind already has a view, or
-/// - any relative projection from ancestor to descendant is not a named `Field` on an ADT.
-fn try_promote_descendant_to_view<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    ancestor_proj_len: usize,
-    descendant_place: &Place<'tcx>,
-    descendant_capture_kind: UpvarCapture<'tcx>,
-) -> UpvarCapture<'tcx> {
-    // Only promote ByRef captures that currently have no view restriction.
-    let UpvarCapture::ByRef(bk, None) = descendant_capture_kind else {
-        return descendant_capture_kind;
-    };
-
-    let relative_projs = &descendant_place.projections[ancestor_proj_len..];
-    if relative_projs.is_empty() {
-        return descendant_capture_kind; // same place, nothing to promote
-    }
-
-    // Walk the relative projections, converting each Field to a Symbol.
-    // Bail out on any non-Field projection (Deref, Index, etc.) since those
-    // cannot be expressed as a symbolic view-field path.
-    let mut symbols: Vec<Symbol> = Vec::with_capacity(relative_projs.len());
-    for (k, proj) in relative_projs.iter().enumerate() {
-        match proj.kind {
-            ProjectionKind::Field(field_idx, variant_idx) => {
-                let ty_before = descendant_place.ty_before_projection(ancestor_proj_len + k);
-                match ty_before.kind() {
-                    ty::Adt(def, _) => {
-                        let field = &def.variant(variant_idx).fields[field_idx];
-                        symbols.push(field.name);
-                    }
-                    _ => return descendant_capture_kind,
-                }
-            }
-            _ => return descendant_capture_kind,
-        }
-    }
-
-    // Build a single ViewField whose path is the symbolic name sequence.
-    let mutbl = bk.to_mutbl_lossy();
-    let path = tcx.arena.alloc_slice(&symbols);
-    let view = tcx.mk_view_fields(&[ty::ViewField { path, mutbl }]);
-    UpvarCapture::ByRef(bk, Some(view))
-}
-
 fn determine_capture_info<'tcx>(
     tcx: TyCtxt<'tcx>,
     capture_info_a: ty::CaptureInfo<'tcx>,
@@ -2580,59 +2569,26 @@ fn determine_capture_info<'tcx>(
                 capture_info_b
             }
             (ty::UpvarCapture::ByRef(ref_a, view_a), ty::UpvarCapture::ByRef(ref_b, view_b)) => {
-                match (ref_a, ref_b) {
-                    // Take LHS (higher rank):
-                    (BorrowKind::UniqueImmutable | BorrowKind::Mutable, BorrowKind::Immutable)
-                    | (BorrowKind::Mutable, BorrowKind::UniqueImmutable) => capture_info_a,
-
-                    // Take RHS (higher rank):
+                // The stronger borrow may cover fewer fields, so merge both views below.
+                let mut selected = match (ref_a, ref_b) {
                     (BorrowKind::Immutable, BorrowKind::UniqueImmutable | BorrowKind::Mutable)
                     | (BorrowKind::UniqueImmutable, BorrowKind::Mutable) => capture_info_b,
-
-                    // Same rank: merge views by computing their union.
-                    // If both views are `None` (full borrow) or one is `None`, the result
-                    // is `None` (full borrow). If both carry a concrete view, we take the
-                    // union of the two field sets so that the merged capture is only as
-                    // wide as needed (e.g. {counter} ∪ {data} = {counter, data}).
-                    (BorrowKind::Immutable, BorrowKind::Immutable)
-                    | (BorrowKind::UniqueImmutable, BorrowKind::UniqueImmutable)
-                    | (BorrowKind::Mutable, BorrowKind::Mutable) => {
-                        let merged_view = match (view_a, view_b) {
-                            // If either is a full (unrestricted) borrow, the union is full.
-                            (None, _) | (_, None) => None,
-                            // Identical views: keep as-is.
-                            (Some(va), Some(vb)) if va == vb => Some(va),
-                            // Different concrete views: compute the union.
-                            (Some(va), Some(vb)) => {
-                                // Build a map from path → mutability, taking the more
-                                // permissive mutability when the same path appears in both.
-                                let mut merged: FxIndexMap<&'tcx [Symbol], hir::Mutability> =
-                                    FxIndexMap::default();
-                                for field in va.iter().chain(vb.iter()) {
-                                    let entry = merged.entry(field.path).or_insert(field.mutbl);
-                                    // `Mut > Not`, so take the maximum.
-                                    if field.mutbl > *entry {
-                                        *entry = field.mutbl;
-                                    }
-                                }
-                                let union_fields: Vec<ty::ViewField<'tcx>> = merged
-                                    .into_iter()
-                                    .map(|(path, mutbl)| ty::ViewField { path, mutbl })
-                                    .collect();
-                                Some(tcx.mk_view_fields(&union_fields))
-                            }
-                        };
-                        ty::CaptureInfo {
-                            capture_kind_expr_id: capture_info_a
-                                .capture_kind_expr_id
-                                .or(capture_info_b.capture_kind_expr_id),
-                            path_expr_id: capture_info_a
-                                .path_expr_id
-                                .or(capture_info_b.path_expr_id),
-                            capture_kind: ty::UpvarCapture::ByRef(ref_a, merged_view),
-                        }
-                    }
-                }
+                    _ => capture_info_a,
+                };
+                let ty::UpvarCapture::ByRef(kind, _) = selected.capture_kind else {
+                    unreachable!()
+                };
+                selected.capture_kind =
+                    ty::UpvarCapture::ByRef(kind, merge_capture_views(tcx, view_a, view_b));
+                selected.capture_kind_expr_id = selected
+                    .capture_kind_expr_id
+                    .or(capture_info_a.capture_kind_expr_id)
+                    .or(capture_info_b.capture_kind_expr_id);
+                selected.path_expr_id = selected
+                    .path_expr_id
+                    .or(capture_info_a.path_expr_id)
+                    .or(capture_info_b.path_expr_id);
+                selected
             }
         }
     }
@@ -2713,15 +2669,10 @@ fn determine_place_ancestry_relation<'tcx>(
     }
 }
 
-/// Reduces the precision of the captured place when the precision doesn't yield any benefit from
-/// borrow checking perspective, allowing us to save us on the size of the capture.
+/// Shortens a closure capture when its last dereference goes through an ordinary shared reference.
+/// A view-typed reference keeps the field path that identifies what the closure borrows.
 ///
-///
-/// Fields that are read through a shared reference will always be read via a shared ref or a copy,
-/// and therefore capturing precise paths yields no benefit. This optimization truncates the
-/// rightmost deref of the capture if the deref is applied to a shared ref.
-///
-/// Reason we only drop the last deref is because of the following edge case:
+/// Using the last dereference lets the closure capture a longer-lived referent:
 ///
 /// ```
 /// # struct A { field_of_a: Box<i32> }
@@ -2735,17 +2686,14 @@ fn determine_place_ancestry_relation<'tcx>(
 ///
 /// fn foo<'a, 'b>(m: &'a MyStruct<'b>) -> impl FnMut() + 'static {
 ///     || drop(&*m.a.field_of_a)
-///     // Here we really do want to capture `*m.a` because that outlives `'static`
-///
-///     // If we capture `m`, then the closure no longer outlives `'static`
-///     // it is constrained to `'a`
+///     // Capturing `*m.a` gives the closure a `'static` borrow. Capturing `m` would limit it to `'a`.
 /// }
 /// ```
 fn truncate_capture_for_optimization<'tcx>(
     mut place: Place<'tcx>,
     mut curr_mode: ty::UpvarCapture<'tcx>,
 ) -> (Place<'tcx>, ty::UpvarCapture<'tcx>) {
-    let is_shared_ref = |ty: Ty<'_>| matches!(ty.kind(), ty::Ref(.., hir::Mutability::Not, _));
+    let is_shared_ref = |ty: Ty<'_>| matches!(ty.kind(), ty::Ref(.., hir::Mutability::Not, None));
 
     // Find the rightmost deref (if any). All the projections that come after this
     // are fields or other "in-place pointer adjustments"; these refer therefore to

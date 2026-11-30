@@ -95,9 +95,8 @@ pub enum ProbeKind<I: Interner> {
     NormalizedSelfTyAssembly,
     /// A candidate for proving a trait or alias-relate goal.
     TraitCandidate { source: CandidateSource<I>, result: QueryResult<I> },
-    /// Used in the probe that wraps normalizing the non-self type for the unsize
-    /// trait, which is also structurally matched on.
-    UnsizeAssembly,
+    /// Probe that normalizes a non-self input before a built-in candidate inspects it.
+    NormalizedNonSelfTyAssembly,
     /// Used to do a probe to find out what projection type(s) match a given
     /// alias bound or projection predicate. For trait upcasting, this is used
     /// to prove that the source type upholds all of the target type's object

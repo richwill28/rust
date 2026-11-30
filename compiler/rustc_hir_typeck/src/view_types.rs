@@ -44,38 +44,28 @@ impl<'tcx> ViewConstraint<'tcx> {
 // ============================================================================
 
 impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
-    /// Checks well-formedness of view type definitions in HIR.
-    ///
-    /// View types restrict field access through references using syntax like `&{field, ..} T`.
-    /// This function checks that such view type definitions are valid:
-    ///
-    /// - Views only appear on reference types (`&T`, `&mut T`).
-    /// - The target type `T` must be a struct (not enum, union, or primitive).
-    /// - All fields mentioned in the view actually exist on the target struct.
-    /// - Fields in the view are disjoint (no field is a prefix of another).
-    /// - If any field in the view has `mut`, the reference must be `&mut`.
-    /// - Public functions cannot expose private fields through views.
+    /// Checks that a reference view names disjoint fields of a struct and respects mutability
+    /// and visibility restrictions.
     pub(crate) fn check_view_ty_wf(
         &self,
         hir_ty: &'tcx hir::Ty<'tcx>,
+        resolved_ty: Ty<'tcx>,
     ) -> Result<(), ErrorGuaranteed> {
         match &hir_ty.kind {
             hir::TyKind::Ref(_, mut_ty, Some(view)) => {
-                if let Some(def_id) = self.extract_def_id_from_hir_type(&mut_ty.ty) {
-                    // Does the target type support views at all?
-                    let target_ty = self.tcx.type_of(def_id).instantiate_identity();
+                // Use the signature's resolved referent for field lookup. A path such as
+                // `Self` can resolve to a struct in an impl or stay abstract in a trait.
+                let ty::Ref(_, target_ty, _, _) = *resolved_ty.kind() else {
+                    return Ok(()); // Type lowering has already reported an error.
+                };
+                if let ty::Adt(def, _) = target_ty.kind() {
+                    let def_id = def.did();
                     self.check_ty_supports_views(target_ty, hir_ty, def_id)?;
-                    // Do all referenced fields actually exist?
                     self.check_view_fields_exist(view, def_id, hir_ty.span)?;
-                    // Are all fields disjoint?
                     self.check_view_fields_disjoint(view, hir_ty.span)?;
-                    // Is mutability consistent?
                     self.check_view_mutability_consistency(view, mut_ty.mutbl, hir_ty.span)?;
-                    // Are we exposing private fields inappropriately?
                     self.check_view_visibility_constraints(view, def_id, hir_ty.span)?;
                 } else {
-                    // No DefId means this is not a named type (e.g., primitive, slice, etc.)
-                    // Views are only allowed on struct types, so this is an error.
                     return Err(self.report_view_on_non_named_type_error(hir_ty));
                 }
                 Ok(())
@@ -535,61 +525,30 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 // ============================================================================
 
 impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
-    /// Collects view constraint from a function parameter.
-    ///
-    /// This is called during function parameter type checking to extract and store
-    /// any view constraints from the parameter's type annotation.
+    /// Records a parameter binding's view for field accesses in the function body.
     pub(crate) fn collect_view_constraint_from_param(
         &self,
         param: &'tcx hir::Param<'tcx>,
         hir_ty: &'tcx hir::Ty<'tcx>,
+        resolved_ty: Ty<'tcx>,
     ) {
-        if let Some(view_constraint) = self.extract_view_from_hir_type(hir_ty, param.span) {
-            // Get the HirId from the param pattern.
-            // For simple bindings (e.g. `fn foo(p: &{x} Point)`), this is straightforward.
-            // We just extract the single binding's HirId and associate it with the view constraint.
-            //
-            // TODO: Complex bindings in function parameters are not yet supported.
-            // Rust allows patterns in function parameters, such as:
-            //   - Tuple patterns: `fn foo((a, b): (&{x} Point, &{y} Point))`
-            //     Here `a` gets view `{x}` and `b` gets view `{y}`
-            //   - Struct patterns through references: This requires all destructured fields to be in the view.
-            //     Valid: `fn foo(&Point { x, y }: &&{x, y} Point)` - both x and y are in view
-            //     Invalid: `fn foo(&Point { x, y }: &&{x} Point)` - y is not in view, can't destructure it
-            //   - Reference patterns: `fn foo(&p: &&{x} Point)`
-            //     Here `p` would be bound to a `&{x} Point`
-            //   - Nested patterns: `fn foo(((a, b), n): ((&{x} Point, &{y} Point), i32))`
-            //
-            // For these complex patterns, we would need to:
-            // 1. Walk the pattern tree recursively to find all `PatKind::Binding` nodes.
-            // 2. Determine which view constraint applies to each binding (e.g. in tuple patterns,
-            //    different tuple elements might have different view constraints).
-            // 3. When destructuring structs with view constraints, validate that all accessed fields
-            //    are allowed by the view constraint.
-            //
-            // Currently, if a complex pattern is used with a view type, the view constraint is
-            // silently ignored since we only handle `PatKind::Binding` at the top level.
+        if let Some(view_constraint) =
+            self.extract_view_from_hir_type(hir_ty, resolved_ty, param.span)
+        {
+            // TODO: Destructuring patterns need a separate constraint for each affected binding.
             if let hir::PatKind::Binding(_, hir_id, _, _) = param.pat.kind {
                 self.view_constraints.borrow_mut().insert(hir_id, view_constraint);
             }
         }
     }
 
-    /// Collects view constraint from a let binding.
-    ///
-    /// TODO: This is not yet implemented. Currently view types are only supported in function parameters.
-    ///
-    /// When implementing this, consider:
-    /// - View subtyping/coercion: Should `let x: &{x} Point = y` be allowed when `y: &{x, y} Point`?
-    /// - Reborrow semantics: How should `let x = &{x} *p` create a new borrow with restricted view?
-    /// - Type inference: What happens when no type annotation is present?
-    /// - Complex bindings: How to handle view constraints with destructuring patterns?
+    /// Placeholder for recording local `let` bindings in the HIR view-constraint map.
     #[allow(dead_code)]
     pub(crate) fn collect_view_constraint_from_local(
         &self,
         _local: &'tcx hir::LetStmt<'tcx>,
     ) {
-        // Not yet implemented, see TODO above.
+        // TODO: Map each binding in the pattern to its view.
     }
 }
 
@@ -598,47 +557,17 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 // ============================================================================
 
 impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
-    /// Extracts view information from an HIR type.
+    /// Pairs the source view with its resolved struct type.
     fn extract_view_from_hir_type(
         &self,
         hir_ty: &'tcx hir::Ty<'tcx>,
+        resolved_ty: Ty<'tcx>,
         span: Span,
     ) -> Option<ViewConstraint<'tcx>> {
-        match &hir_ty.kind {
-            hir::TyKind::Ref(_, mut_ty, Some(view)) => {
-                // Found a reference type with a view.
-                let struct_def_id = self.extract_def_id_from_hir_type(&mut_ty.ty)?;
-                Some(ViewConstraint::new(view, struct_def_id, span))
-            }
-            _ => None,
-        }
-    }
-
-    /// Extracts the DefId from an HIR type (for structs that can have views).
-    fn extract_def_id_from_hir_type(&self, hir_ty: &'tcx hir::Ty<'tcx>) -> Option<DefId> {
-        match &hir_ty.kind {
-            hir::TyKind::Path(qpath) => {
-                // Resolve the path to get the DefId.
-                let res = self.typeck_results.borrow().qpath_res(qpath, hir_ty.hir_id);
-                if let Some(def_id) = res.opt_def_id() {
-                    return Some(def_id);
-                }
-                // If we couldn't resolve directly (e.g., for implicit `self` receivers),
-                // check if we're in an impl context and this is `Self`.
-                if let hir::QPath::Resolved(_, path) = qpath {
-                    if let hir::def::Res::SelfTyAlias { alias_to, .. } = path.res {
-                        return Some(alias_to);
-                    }
-                    if let hir::def::Res::SelfTyParam { trait_: impl_def_id } = path.res {
-                        // Get the self type from the impl
-                        let impl_ty = self.tcx.type_of(impl_def_id).instantiate_identity();
-                        return self.get_struct_def_id(impl_ty);
-                    }
-                }
-                None
-            }
-            _ => None,
-        }
+        let hir::TyKind::Ref(_, _, Some(view)) = &hir_ty.kind else { return None };
+        let ty::Ref(_, target_ty, _, _) = *resolved_ty.kind() else { return None };
+        let struct_def_id = self.get_struct_def_id(target_ty)?;
+        Some(ViewConstraint::new(view, struct_def_id, span))
     }
 
     /// Gets the struct `DefId` from a type, if it's a struct.

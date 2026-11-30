@@ -245,6 +245,7 @@ where
         ecx: &mut EvalCtxt<'_, D>,
         goal: Goal<I, Self>,
         kind: ty::ClosureKind,
+        expected_args: I::Ty,
     ) -> Result<Candidate<I>, NoSolution>;
 
     /// An async closure is known to implement the `AsyncFn<A>` family of traits
@@ -253,6 +254,7 @@ where
         ecx: &mut EvalCtxt<'_, D>,
         goal: Goal<I, Self>,
         kind: ty::ClosureKind,
+        expected_args: I::Ty,
     ) -> Result<Candidate<I>, NoSolution>;
 
     /// Compute the built-in logic of the `AsyncFnKindHelper` helper trait, which
@@ -417,7 +419,7 @@ where
         // normalizing the self type as well, since type variables are not uniquified.
         let goal = self.resolve_vars_if_possible(goal);
 
-        if let TypingMode::Coherence = self.typing_mode()
+        if let TypingMode::Coherence { .. } = self.typing_mode()
             && let Ok(candidate) = self.consider_coherence_unknowable_candidate(goal)
         {
             candidates.push(candidate);
@@ -441,7 +443,7 @@ where
                 // as we may want to weaken inference guidance in the future and don't want
                 // to worry about causing major performance regressions when doing so.
                 // See trait-system-refactor-initiative#226 for some ideas here.
-                if TypingMode::Coherence == self.typing_mode()
+                if matches!(self.typing_mode(), TypingMode::Coherence { .. })
                     || !candidates.iter().any(|c| {
                         matches!(
                             c.source,
@@ -514,6 +516,70 @@ where
         );
     }
 
+    fn consider_callable_candidate<G: GoalKind<D>>(
+        &mut self,
+        goal: Goal<I, G>,
+        kind: ty::ClosureKind,
+        consider: impl FnOnce(
+            &mut EvalCtxt<'_, D>,
+            Goal<I, G>,
+            ty::ClosureKind,
+            I::Ty,
+        ) -> Result<Candidate<I>, NoSolution>,
+    ) -> Result<Candidate<I>, NoSolution> {
+        let cx = self.cx();
+        let args = goal.predicate.trait_ref(cx).args.type_at(1);
+        let ty::FnDef(def_id, _) = goal.predicate.self_ty().kind() else {
+            return consider(self, goal, kind, args);
+        };
+        let has_projection = match args.kind() {
+            ty::Alias(..) => true,
+            ty::Tuple(fields) => fields.get(0).is_some_and(|r| matches!(r.kind(), ty::Alias(..))),
+            _ => false,
+        };
+        if !has_projection
+            || !cx
+                .fn_sig(def_id)
+                .skip_binder()
+                .skip_binder()
+                .inputs()
+                .get(0)
+                .is_some_and(|r| matches!(r.kind(), ty::Ref(_, _, _, Some(_))))
+        {
+            return consider(self, goal, kind, args);
+        }
+
+        // `Iterator::map`, for example, expects a callback over `Iterator::Item`.
+        // Determine the receiver's outer type before choosing between the declared
+        // view and a reborrow of an ordinary reference. The rest of the signature
+        // is related to the original goal by the candidate itself.
+        self.probe(|_| ProbeKind::NormalizedNonSelfTyAssembly).enter(|ecx| {
+            let args = ecx.structurally_normalize_ty(goal.param_env, args)?;
+            if args.is_ty_var() {
+                return ecx.forced_ambiguity(MaybeCause::Ambiguity);
+            }
+            let ty::Tuple(fields) = args.kind() else {
+                return consider(ecx, goal, kind, args);
+            };
+            let Some(receiver) = fields.get(0) else {
+                return consider(ecx, goal, kind, args);
+            };
+            let normalized = ecx.structurally_normalize_ty(goal.param_env, receiver)?;
+            if normalized.is_ty_var() && matches!(receiver.kind(), ty::Alias(..)) {
+                return ecx.forced_ambiguity(MaybeCause::Ambiguity);
+            }
+            let args = if normalized == receiver {
+                args
+            } else {
+                I::Ty::new_tup_from_iter(
+                    cx,
+                    std::iter::once(normalized).chain(fields.iter().skip(1)),
+                )
+            };
+            consider(ecx, goal, kind, args)
+        })
+    }
+
     #[instrument(level = "trace", skip_all)]
     fn assemble_builtin_impl_candidates<G: GoalKind<D>>(
         &mut self,
@@ -552,30 +618,36 @@ where
                     | SolverTraitLangItem::Clone
                     | SolverTraitLangItem::TrivialClone,
                 ) => G::consider_builtin_copy_clone_candidate(self, goal),
-                Some(SolverTraitLangItem::Fn) => {
-                    G::consider_builtin_fn_trait_candidates(self, goal, ty::ClosureKind::Fn)
-                }
-                Some(SolverTraitLangItem::FnMut) => {
-                    G::consider_builtin_fn_trait_candidates(self, goal, ty::ClosureKind::FnMut)
-                }
-                Some(SolverTraitLangItem::FnOnce) => {
-                    G::consider_builtin_fn_trait_candidates(self, goal, ty::ClosureKind::FnOnce)
-                }
-                Some(SolverTraitLangItem::AsyncFn) => {
-                    G::consider_builtin_async_fn_trait_candidates(self, goal, ty::ClosureKind::Fn)
-                }
-                Some(SolverTraitLangItem::AsyncFnMut) => {
-                    G::consider_builtin_async_fn_trait_candidates(
-                        self,
+                Some(
+                    item @ (SolverTraitLangItem::Fn
+                    | SolverTraitLangItem::FnMut
+                    | SolverTraitLangItem::FnOnce),
+                ) => {
+                    let kind = match item {
+                        SolverTraitLangItem::Fn => ty::ClosureKind::Fn,
+                        SolverTraitLangItem::FnMut => ty::ClosureKind::FnMut,
+                        _ => ty::ClosureKind::FnOnce,
+                    };
+                    self.consider_callable_candidate(
                         goal,
-                        ty::ClosureKind::FnMut,
+                        kind,
+                        G::consider_builtin_fn_trait_candidates,
                     )
                 }
-                Some(SolverTraitLangItem::AsyncFnOnce) => {
-                    G::consider_builtin_async_fn_trait_candidates(
-                        self,
+                Some(
+                    item @ (SolverTraitLangItem::AsyncFn
+                    | SolverTraitLangItem::AsyncFnMut
+                    | SolverTraitLangItem::AsyncFnOnce),
+                ) => {
+                    let kind = match item {
+                        SolverTraitLangItem::AsyncFn => ty::ClosureKind::Fn,
+                        SolverTraitLangItem::AsyncFnMut => ty::ClosureKind::FnMut,
+                        _ => ty::ClosureKind::FnOnce,
+                    };
+                    self.consider_callable_candidate(
                         goal,
-                        ty::ClosureKind::FnOnce,
+                        kind,
+                        G::consider_builtin_async_fn_trait_candidates,
                     )
                 }
                 Some(SolverTraitLangItem::FnPtrTrait) => {
@@ -923,7 +995,7 @@ where
         candidates: &mut Vec<Candidate<I>>,
     ) {
         match self.typing_mode() {
-            TypingMode::Coherence => return,
+            TypingMode::Coherence { .. } => return,
             TypingMode::Analysis { .. }
             | TypingMode::Borrowck { .. }
             | TypingMode::PostBorrowckAnalysis { .. }
@@ -987,7 +1059,7 @@ where
         // We only use this hack during HIR typeck.
         let opaque_types = match self.typing_mode() {
             TypingMode::Analysis { .. } => self.opaques_with_sub_unified_hidden_type(self_ty),
-            TypingMode::Coherence
+            TypingMode::Coherence { .. }
             | TypingMode::Borrowck { .. }
             | TypingMode::PostBorrowckAnalysis { .. }
             | TypingMode::PostAnalysis => vec![],

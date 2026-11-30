@@ -1,0 +1,39 @@
+error[E0277]: `PhantomPinned` cannot be unpinned
+  --> $DIR/reference-unpin-negative.rs:21:21
+   |
+LL |     require_unpin::<State>();
+   |                     ^^^^^ within `State`, the trait `Unpin` is not implemented for `PhantomPinned`
+   |
+   = note: consider using the `pin!` macro
+           consider using `Box::pin` if you need to access the pinned value outside of the current scope
+note: required because it appears within the type `State`
+  --> $DIR/reference-unpin-negative.rs:7:8
+   |
+LL | struct State {
+   |        ^^^^^
+note: required by a bound in `require_unpin`
+  --> $DIR/reference-unpin-negative.rs:15:21
+   |
+LL | fn require_unpin<T: Unpin>() {}
+   |                     ^^^^^ required by this bound in `require_unpin`
+
+error[E0277]: the trait bound `&{value} State: WholeReference` is not satisfied
+  --> $DIR/reference-unpin-negative.rs:23:21
+   |
+LL |     require_whole::<&{value} State>();
+   |                     ^^^^^^^^^^^^^^ the trait `WholeReference` is not implemented for `&{value} State`
+   |
+help: the trait `WholeReference` is implemented for `&State`
+  --> $DIR/reference-unpin-negative.rs:13:1
+   |
+LL | impl WholeReference for &State {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `require_whole`
+  --> $DIR/reference-unpin-negative.rs:17:21
+   |
+LL | fn require_whole<T: WholeReference>() {}
+   |                     ^^^^^^^^^^^^^^ required by this bound in `require_whole`
+
+error: aborting due to 2 previous errors
+
+For more information about this error, try `rustc --explain E0277`.

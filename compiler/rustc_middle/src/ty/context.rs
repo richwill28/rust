@@ -396,6 +396,15 @@ impl<'tcx> Interner for TyCtxt<'tcx> {
         self.fn_sig(def_id)
     }
 
+    fn fn_item_sig_for_args(
+        self,
+        def_id: DefId,
+        sig: ty::FnSig<'tcx>,
+        args: impl FnOnce() -> Ty<'tcx>,
+    ) -> ty::FnSig<'tcx> {
+        self.view_fn_trait_sig(def_id, sig, args)
+    }
+
     fn coroutine_movability(self, def_id: DefId) -> rustc_ast::Movability {
         self.coroutine_movability(def_id)
     }
@@ -864,6 +873,7 @@ bidirectional_lang_item_map! {
     FnMut,
     FnOnce,
     FnPtrTrait,
+    Freeze,
     FusedIterator,
     Future,
     Iterator,

@@ -40,8 +40,7 @@ pub struct Instance<'tcx> {
 /// Describes why a `ReifyShim` was created. This is needed to distinguish a ReifyShim created to
 /// adjust for things like `#[track_caller]` in a vtable from a `ReifyShim` created to produce a
 /// function pointer from a vtable entry.
-/// Currently, this is only used when KCFI is enabled, as only KCFI needs to treat those two
-/// `ReifyShim`s differently.
+/// A view-receiver adapter also has its own signature regardless of KCFI settings.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 #[derive(TyEncodable, TyDecodable, HashStable)]
 pub enum ReifyReason {
@@ -57,6 +56,8 @@ pub enum ReifyReason {
     /// `#[track_caller]` mismatch occurs between the implementation of a method and the method.
     /// This includes the case of `::call`-like methods in closure-likes' vtables.
     Vtable,
+    /// Expose a method with a full receiver and reborrow the fields selected by its view.
+    ViewReceiver,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -96,17 +97,16 @@ pub enum InstanceKind<'tcx> {
     /// as a property of the function pointer, we use a single "caller location"
     /// (the definition of the function itself).
     ///
-    /// The second field encodes *why* this shim was created. This allows distinguishing between
-    /// a `ReifyShim` that appears in a vtable vs one that appears as a function pointer.
-    ///
-    /// This field will only be populated if we are compiling in a mode that needs these shims
-    /// to be separable, currently only when KCFI is enabled.
+    /// A receiver adapter always records `ViewReceiver` so the shim can reborrow the receiver.
+    /// Other shims record their reason only when KCFI needs to distinguish a function
+    /// pointer from a vtable entry.
     ReifyShim(DefId, Option<ReifyReason>),
 
-    /// `<fn() as FnTrait>::call_*` (generated `FnTrait` implementation for `fn()` pointers).
+    /// Implements the built-in call traits for function items and function pointers.
     ///
-    /// `DefId` is `FnTrait::call_*`.
-    FnPtrShim(DefId, Ty<'tcx>),
+    /// The trait arguments identify the callable and the tuple the caller passes.
+    /// Both are needed when an inherent method reborrows a narrower receiver.
+    FnPtrShim(DefId, GenericArgsRef<'tcx>),
 
     /// Dynamic dispatch to `<dyn Trait as Trait>::fn`.
     ///
@@ -246,7 +246,7 @@ impl<'tcx> InstanceKind<'tcx> {
             InstanceKind::Item(def_id)
             | InstanceKind::VTableShim(def_id)
             | InstanceKind::ReifyShim(def_id, _)
-            | InstanceKind::FnPtrShim(def_id, _)
+            | InstanceKind::FnPtrShim(def_id, ..)
             | InstanceKind::Virtual(def_id, _)
             | InstanceKind::Intrinsic(def_id)
             | InstanceKind::ThreadLocalShim(def_id)
@@ -589,6 +589,19 @@ impl<'tcx> Instance<'tcx> {
                 tcx.def_path_str_with_args(def_id, args)
             ),
         }
+    }
+
+    /// Resolve the wrapper that forwards an ordinary receiver to an inherent method.
+    pub fn resolve_for_view_receiver(
+        tcx: TyCtxt<'tcx>,
+        typing_env: ty::TypingEnv<'tcx>,
+        def_id: DefId,
+        args: GenericArgsRef<'tcx>,
+    ) -> Option<Instance<'tcx>> {
+        let mut instance = Instance::try_resolve(tcx, typing_env, def_id, args).ok().flatten()?;
+        assert!(matches!(instance.def, InstanceKind::Item(_)));
+        instance.def = InstanceKind::ReifyShim(instance.def_id(), Some(ReifyReason::ViewReceiver));
+        Some(instance)
     }
 
     pub fn resolve_for_fn_ptr(

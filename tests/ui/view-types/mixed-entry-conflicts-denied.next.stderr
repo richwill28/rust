@@ -1,0 +1,55 @@
+error[E0506]: cannot assign to `s.b` because it is borrowed
+  --> $DIR/mixed-entry-conflicts-denied.rs:20:5
+   |
+LL |     let a = mixed(s);
+   |                   - `s.b` is borrowed here
+LL |     s.b += 1;
+   |     ^^^^^^^^ `s.b` is assigned to here but it was already borrowed
+LL |     *a += 1;
+   |     ------- borrow later used here
+
+error[E0502]: cannot borrow `s.b` as mutable because it is also borrowed as immutable
+  --> $DIR/mixed-entry-conflicts-denied.rs:26:13
+   |
+LL |     let a = mixed(s);
+   |                   - immutable borrow occurs here
+LL |     let b = &mut s.b;
+   |             ^^^^^^^^ mutable borrow occurs here
+LL |
+LL |     *a += *b;
+   |     -------- immutable borrow later used here
+
+error[E0503]: cannot use `s.a` because it was mutably borrowed
+  --> $DIR/mixed-entry-conflicts-denied.rs:33:17
+   |
+LL |     let a = mixed(s);
+   |                   - `*s` is borrowed here
+LL |     let other = s.a;
+   |                 ^^^ use of borrowed `*s`
+LL |     *a += other;
+   |     ----------- borrow later used here
+
+error[E0502]: cannot borrow `*s` as immutable because it is also borrowed as mutable
+  --> $DIR/mixed-entry-conflicts-denied.rs:39:15
+   |
+LL |     let a = mixed(s);
+   |                   - mutable borrow occurs here
+LL |     let all = &*s;
+   |               ^^^ immutable borrow occurs here
+LL |     *a += all.b;
+   |     ----------- mutable borrow later used here
+
+error[E0502]: cannot borrow `s.inner` as immutable because it is also borrowed as mutable
+  --> $DIR/mixed-entry-conflicts-denied.rs:54:15
+   |
+LL |     let a = nested(s);
+   |                    - mutable borrow occurs here
+LL |     let all = &s.inner;
+   |               ^^^^^^^^ immutable borrow occurs here
+LL |     *a += all.b;
+   |     ----------- mutable borrow later used here
+
+error: aborting due to 5 previous errors
+
+Some errors have detailed explanations: E0502, E0503, E0506.
+For more information about an error, try `rustc --explain E0502`.

@@ -185,7 +185,7 @@ fn to_selection<'tcx>(
             }
         },
         ProbeKind::NormalizedSelfTyAssembly
-        | ProbeKind::UnsizeAssembly
+        | ProbeKind::NormalizedNonSelfTyAssembly
         | ProbeKind::ProjectionCompatibility
         | ProbeKind::OpaqueTypeStorageLookup { result: _ }
         | ProbeKind::Root { result: _ }

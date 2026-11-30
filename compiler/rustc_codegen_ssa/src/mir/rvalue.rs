@@ -405,20 +405,13 @@ impl<'a, 'tcx, Bx: BuilderMethods<'a, 'tcx>> FunctionCx<'a, 'tcx, Bx> {
                         let lladdr = bx.ptrtoint(llptr, llcast_ty);
                         OperandValue::Immediate(lladdr)
                     }
-                    mir::CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer, _) => {
-                        match *operand.layout.ty.kind() {
-                            ty::FnDef(def_id, args) => {
-                                let instance = ty::Instance::resolve_for_fn_ptr(
-                                    bx.tcx(),
-                                    bx.typing_env(),
-                                    def_id,
-                                    args,
-                                )
-                                .unwrap();
-                                OperandValue::Immediate(bx.get_fn_addr(instance))
-                            }
-                            _ => bug!("{} cannot be reified to a fn ptr", operand.layout.ty),
-                        }
+                    mir::CastKind::PointerCoercion(
+                        coercion @ (PointerCoercion::ReifyFnPointer | PointerCoercion::ReifyViewReceiver),
+                        _,
+                    ) => {
+                        let instance =
+                            coercion.reify_fn(bx.tcx(), bx.typing_env(), operand.layout.ty).unwrap();
+                        OperandValue::Immediate(bx.get_fn_addr(instance))
                     }
                     mir::CastKind::PointerCoercion(PointerCoercion::ClosureFnPointer(_), _) => {
                         match *operand.layout.ty.kind() {

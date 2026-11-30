@@ -1054,7 +1054,7 @@ impl<'tcx> InferCtxt<'tcx> {
             // FIXME(#132279): This function is quite weird in post-analysis
             // and post-borrowck analysis mode. We may need to modify its uses
             // to support PostBorrowckAnalysis in the old solver as well.
-            TypingMode::Coherence
+            TypingMode::Coherence { .. }
             | TypingMode::PostBorrowckAnalysis { .. }
             | TypingMode::PostAnalysis => false,
         }
@@ -1377,7 +1377,7 @@ impl<'tcx> InferCtxt<'tcx> {
             | ty::TypingMode::Borrowck { defining_opaque_types: _ } => {
                 TypingMode::non_body_analysis()
             }
-            mode @ (ty::TypingMode::Coherence
+            mode @ (ty::TypingMode::Coherence { .. }
             | ty::TypingMode::PostBorrowckAnalysis { .. }
             | ty::TypingMode::PostAnalysis) => mode,
         };

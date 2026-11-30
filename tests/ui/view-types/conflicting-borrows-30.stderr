@@ -22,14 +22,14 @@ LL | fn conflicting_borrows_30(a: &mut {mut 0, 1} Pair, b: &mut {mut 0, mut 1} P
    |                           |
    |                           borrows path `1` immutably
 
-error[E0499]: cannot borrow `p.1` as mutable more than once at a time
+error[E0502]: cannot borrow `p.1` as mutable because it is also borrowed as immutable
   --> $DIR/conflicting-borrows-30.rs:14:44
    |
 LL |     let _ = conflicting_borrows_30(&mut p, &mut p);
-   |             ---------------------- ------  ^^^^^^ second mutable borrow occurs here
+   |             ---------------------- ------  ^^^^^^ mutable borrow occurs here
    |             |                      |
-   |             |                      first mutable borrow occurs here
-   |             first borrow later used by call
+   |             |                      immutable borrow occurs here
+   |             immutable borrow later used by call
    |
 note: function `conflicting_borrows_30` has parameters with conflicting borrows
   --> $DIR/conflicting-borrows-30.rs:5:52
@@ -48,4 +48,5 @@ LL | fn conflicting_borrows_30(a: &mut {mut 0, 1} Pair, b: &mut {mut 0, mut 1} P
 
 error: aborting due to 2 previous errors
 
-For more information about this error, try `rustc --explain E0499`.
+Some errors have detailed explanations: E0499, E0502.
+For more information about an error, try `rustc --explain E0499`.

@@ -265,7 +265,8 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
                 | LangItem::FnPtrTrait
                 | LangItem::PointeeTrait
                 | LangItem::Tuple
-                | LangItem::Unpin,
+                | LangItem::Unpin
+                | LangItem::Freeze,
             ) => ty::Binder::dummy(vec![]),
             other => bug!("unexpected builtin trait {trait_def:?} ({other:?})"),
         };
@@ -604,7 +605,15 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
         let self_ty = self.infcx.shallow_resolve(placeholder_predicate.self_ty());
 
         let tcx = self.tcx();
-        let sig = self_ty.fn_sig(tcx);
+        let mut sig = self_ty.fn_sig(tcx);
+        if let ty::FnDef(def_id, _) = *self_ty.kind() {
+            sig = sig.map_bound(|sig| {
+                tcx.view_fn_trait_sig(def_id, sig, || {
+                    self.infcx
+                        .resolve_vars_if_possible(placeholder_predicate.trait_ref.args.type_at(1))
+                })
+            });
+        }
         let trait_ref = closure_trait_ref_and_return_type(
             tcx,
             obligation.predicate.def_id(),
@@ -859,7 +868,16 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
                 (trait_ref, args.kind_ty())
             }
             ty::FnDef(..) | ty::FnPtr(..) => {
-                let sig = self_ty.fn_sig(tcx);
+                let mut sig = self_ty.fn_sig(tcx);
+                if let ty::FnDef(def_id, _) = *self_ty.kind() {
+                    sig = sig.map_bound(|sig| {
+                        tcx.view_fn_trait_sig(def_id, sig, || {
+                            self.infcx.resolve_vars_if_possible(
+                                placeholder_predicate.trait_ref.args.type_at(1),
+                            )
+                        })
+                    });
+                }
                 let trait_ref = sig.map_bound(|sig| {
                     ty::TraitRef::new(
                         self.tcx(),

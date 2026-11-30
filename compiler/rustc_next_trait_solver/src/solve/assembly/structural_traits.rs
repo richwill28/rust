@@ -198,8 +198,10 @@ where
     I: Interner,
 {
     match ty.kind() {
-        // impl Copy/Clone for FnDef, FnPtr
-        ty::FnDef(..) | ty::FnPtr(..) | ty::Error(_) => Ok(ty::Binder::dummy(vec![])),
+        // Copying a shared view places no trait bounds on the selected fields.
+        ty::FnDef(..) | ty::FnPtr(..) | ty::Error(_) | ty::Ref(_, _, Mutability::Not, Some(_)) => {
+            Ok(ty::Binder::dummy(vec![]))
+        }
 
         // Implementations are provided in core
         ty::Uint(_)
@@ -210,7 +212,7 @@ where
         | ty::Char
         | ty::RawPtr(..)
         | ty::Never
-        | ty::Ref(_, _, Mutability::Not, _)
+        | ty::Ref(_, _, Mutability::Not, None)
         | ty::Array(..) => Err(NoSolution),
 
         // Cannot implement in core, as we can't be generic over patterns yet,
@@ -275,16 +277,17 @@ pub(in crate::solve) fn extract_tupled_inputs_and_output_from_callable<I: Intern
     cx: I,
     self_ty: I::Ty,
     goal_kind: ty::ClosureKind,
+    expected_args: impl FnOnce() -> I::Ty,
 ) -> Result<Option<ty::Binder<I, (I::Ty, I::Ty)>>, NoSolution> {
     match self_ty.kind() {
         // keep this in sync with assemble_fn_pointer_candidates until the old solver is removed.
         ty::FnDef(def_id, args) => {
             let sig = cx.fn_sig(def_id);
             if sig.skip_binder().is_fn_trait_compatible() && !cx.has_target_features(def_id) {
-                Ok(Some(
-                    sig.instantiate(cx, args)
-                        .map_bound(|sig| (Ty::new_tup(cx, sig.inputs().as_slice()), sig.output())),
-                ))
+                Ok(Some(sig.instantiate(cx, args).map_bound(|sig| {
+                    let sig = cx.fn_item_sig_for_args(def_id, sig, expected_args);
+                    (Ty::new_tup(cx, sig.inputs().as_slice()), sig.output())
+                })))
             } else {
                 Err(NoSolution)
             }
@@ -432,6 +435,7 @@ pub(in crate::solve) fn extract_tupled_inputs_and_output_from_async_callable<I: 
     self_ty: I::Ty,
     goal_kind: ty::ClosureKind,
     env_region: I::Region,
+    expected_args: impl FnOnce() -> I::Ty,
 ) -> Result<(ty::Binder<I, AsyncCallableRelevantTypes<I>>, Vec<I::Predicate>), NoSolution> {
     match self_ty.kind() {
         ty::CoroutineClosure(def_id, args) => {
@@ -483,6 +487,7 @@ pub(in crate::solve) fn extract_tupled_inputs_and_output_from_async_callable<I: 
         ty::FnDef(def_id, _) => {
             let sig = self_ty.fn_sig(cx);
             if sig.is_fn_trait_compatible() && !cx.has_target_features(def_id) {
+                let sig = sig.map_bound(|sig| cx.fn_item_sig_for_args(def_id, sig, expected_args));
                 fn_item_to_async_callable(cx, sig)
             } else {
                 Err(NoSolution)

@@ -101,17 +101,8 @@ impl<'a, 'tcx> ConfirmContext<'a, 'tcx> {
         pick: &probe::Pick<'tcx>,
         segment: &hir::PathSegment<'tcx>,
     ) -> ConfirmResult<'tcx> {
-        // Create (preliminary) generic args for the method's type parameters.
-        // We need these first to extract the expected receiver type.
-        let preliminary_rcvr_args = self.fresh_receiver_args(unadjusted_self_ty, pick);
-        let preliminary_all_args = self.instantiate_method_args(pick, segment, preliminary_rcvr_args);
-
-        // Get the method's expected receiver type.
-        let (preliminary_sig, _) = self.instantiate_method_sig(pick, preliminary_all_args);
-        let expected_rcvr_ty = preliminary_sig.inputs()[0];
-
         // Adjust the self expression the user provided and obtain the adjusted type.
-        let self_ty = self.adjust_self_ty(unadjusted_self_ty, pick, expected_rcvr_ty);
+        let self_ty = self.adjust_self_ty(unadjusted_self_ty, pick);
 
         // Create generic args for the method's type parameters.
         let rcvr_args = self.fresh_receiver_args(self_ty, pick);
@@ -177,7 +168,6 @@ impl<'a, 'tcx> ConfirmContext<'a, 'tcx> {
         &mut self,
         unadjusted_self_ty: Ty<'tcx>,
         pick: &probe::Pick<'tcx>,
-        expected_rcvr_ty: Ty<'tcx>,
     ) -> Ty<'tcx> {
         // Commit the autoderefs by calling `autoderef` again, but this
         // time writing the results into the various typeck results.
@@ -198,8 +188,10 @@ impl<'a, 'tcx> ConfirmContext<'a, 'tcx> {
                 // Type we're wrapping in a reference, used later for unsizing
                 let base_ty = target;
 
-                // Extract view constraint from the expected receiver type if it's a reference.
-                let expected_view = match expected_rcvr_ty.kind() {
+                // The receiver view names fields and does not depend on the method's generic
+                // arguments. Those are checked after the receiver has been adjusted.
+                let receiver = self.tcx.fn_sig(pick.item.def_id).instantiate_identity().input(0);
+                let expected_view = match receiver.skip_binder().kind() {
                     ty::Ref(_, _, _, view) => *view,
                     _ => None,
                 };
@@ -210,8 +202,10 @@ impl<'a, 'tcx> ConfirmContext<'a, 'tcx> {
                 // for two-phase borrows.
                 let mutbl = AutoBorrowMutability::new(mutbl, AllowTwoPhase::Yes);
 
-                adjustments
-                    .push(Adjustment { kind: Adjust::Borrow(AutoBorrow::Ref(mutbl, expected_view)), target });
+                adjustments.push(Adjustment {
+                    kind: Adjust::Borrow(AutoBorrow::Ref(mutbl, expected_view)),
+                    target,
+                });
 
                 if unsize {
                     let unsized_ty = if let ty::Array(elem_ty, _) = base_ty.kind() {

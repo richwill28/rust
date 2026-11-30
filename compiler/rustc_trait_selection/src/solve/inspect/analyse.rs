@@ -342,7 +342,7 @@ impl<'a, 'tcx> InspectGoal<'a, 'tcx> {
                         | inspect::ProbeKind::ShadowedEnvProbing => continue,
 
                         inspect::ProbeKind::NormalizedSelfTyAssembly
-                        | inspect::ProbeKind::UnsizeAssembly
+                        | inspect::ProbeKind::NormalizedNonSelfTyAssembly
                         | inspect::ProbeKind::Root { .. }
                         | inspect::ProbeKind::TraitCandidate { .. }
                         | inspect::ProbeKind::OpaqueTypeStorageLookup { .. }
@@ -365,7 +365,8 @@ impl<'a, 'tcx> InspectGoal<'a, 'tcx> {
                 bug!()
             }
 
-            inspect::ProbeKind::NormalizedSelfTyAssembly | inspect::ProbeKind::UnsizeAssembly => {}
+            inspect::ProbeKind::NormalizedSelfTyAssembly
+            | inspect::ProbeKind::NormalizedNonSelfTyAssembly => {}
 
             // We add a candidate even for the root evaluation if there
             // is only one way to prove a given goal, e.g. for `WellFormed`.

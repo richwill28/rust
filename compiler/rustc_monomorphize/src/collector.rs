@@ -765,7 +765,11 @@ impl<'a, 'tcx> MirVisitor<'tcx> for MirUsedCollector<'a, 'tcx> {
                 }
             }
             mir::Rvalue::Cast(
-                mir::CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer, _),
+                mir::CastKind::PointerCoercion(
+                    coercion @ (PointerCoercion::ReifyFnPointer
+                    | PointerCoercion::ReifyViewReceiver),
+                    _,
+                ),
                 ref operand,
                 _,
             ) => {
@@ -773,7 +777,10 @@ impl<'a, 'tcx> MirVisitor<'tcx> for MirUsedCollector<'a, 'tcx> {
                 // *Before* monomorphizing, record that we already handled this mention.
                 self.used_mentioned_items.insert(MentionedItem::Fn(fn_ty));
                 let fn_ty = self.monomorphize(fn_ty);
-                visit_fn_use(self.tcx, fn_ty, false, span, self.used_items);
+                let instance = coercion
+                    .reify_fn(self.tcx, ty::TypingEnv::fully_monomorphized(), fn_ty)
+                    .unwrap_or_else(|| bug!("failed to reify {fn_ty}"));
+                visit_instance_use(self.tcx, instance, false, span, self.used_items);
             }
             mir::Rvalue::Cast(
                 mir::CastKind::PointerCoercion(PointerCoercion::ClosureFnPointer(_), _),

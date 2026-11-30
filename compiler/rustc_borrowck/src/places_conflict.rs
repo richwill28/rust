@@ -179,6 +179,64 @@ pub(super) fn borrow_conflicts_with_place<'tcx>(
     true
 }
 
+/// Returns the borrow kind at an access known to overlap the borrow. For a mixed view,
+/// the borrow counts as shared if the access touches only shared entries.
+pub(super) fn borrow_kind_for_access<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    borrow_place: Place<'tcx>,
+    borrow_kind: BorrowKind,
+    borrow_view: Option<mir::View<'tcx>>,
+    access_place: PlaceRef<'tcx>,
+    access: AccessDepth,
+) -> BorrowKind {
+    if !matches!(borrow_kind, BorrowKind::Mut { .. }) {
+        return borrow_kind;
+    }
+    let Some(view) = borrow_view else { return borrow_kind };
+    for entry in view.iter() {
+        if !matches!(entry.kind, BorrowKind::Mut { .. }) {
+            continue;
+        }
+        // If we cannot resolve the path, assume the mutable entry overlaps the access.
+        let mut field_place = borrow_place;
+        let mut field_ty = borrow_place.ty(body, tcx).ty;
+        for &name in entry.path.iter() {
+            let ty::Adt(adt, args) = field_ty.kind() else {
+                return borrow_kind;
+            };
+            if !adt.is_struct() {
+                return borrow_kind;
+            }
+            let Some((index, field)) = adt
+                .non_enum_variant()
+                .fields
+                .iter_enumerated()
+                .find(|(_, field)| field.name == name)
+            else {
+                return borrow_kind;
+            };
+            field_ty = field.ty(tcx, args);
+            field_place =
+                field_place.project_deeper(&[ProjectionElem::Field(index, field_ty)], tcx);
+        }
+        if borrow_conflicts_with_place(
+            tcx,
+            body,
+            field_place,
+            borrow_kind,
+            None,
+            access_place,
+            access,
+            PlaceConflictBias::Overlap,
+        ) {
+            // Keep the original kind so two-phase borrows retain their reservation semantics.
+            return borrow_kind;
+        }
+    }
+    BorrowKind::Shared
+}
+
 #[instrument(level = "debug", skip(tcx, body))]
 fn place_components_conflict<'tcx>(
     tcx: TyCtxt<'tcx>,

@@ -90,6 +90,7 @@ pub(super) fn mangle<'tcx>(
             p.write_str("{{reify-shim").unwrap();
             match reason {
                 Some(ReifyReason::FnPtr) => p.write_str("-fnptr").unwrap(),
+                Some(ReifyReason::ViewReceiver) => p.write_str("-view-receiver").unwrap(),
                 Some(ReifyReason::Vtable) => p.write_str("-vtable").unwrap(),
                 None => (),
             }

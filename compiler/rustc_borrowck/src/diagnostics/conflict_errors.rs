@@ -1649,6 +1649,7 @@ impl<'infcx, 'tcx> MirBorrowckCtxt<'_, 'infcx, 'tcx> {
         location: Location,
         (place, span): (Place<'tcx>, Span),
         gen_borrow_kind: BorrowKind,
+        issued_kind: BorrowKind,
         issued_borrow: &BorrowData<'tcx>,
     ) -> Diag<'infcx> {
         let issued_spans = self.retrieve_borrow_spans(issued_borrow);
@@ -1671,7 +1672,8 @@ impl<'infcx, 'tcx> MirBorrowckCtxt<'_, 'infcx, 'tcx> {
 
         // FIXME: supply non-"" `opt_via` when appropriate
         let first_borrow_desc;
-        let mut err = match (gen_borrow_kind, issued_borrow.kind) {
+        // The existing borrow may grant only shared access to this field.
+        let mut err = match (gen_borrow_kind, issued_kind) {
             (
                 BorrowKind::Shared | BorrowKind::Fake(FakeBorrowKind::Deep),
                 BorrowKind::Mut { kind: MutBorrowKind::Default | MutBorrowKind::TwoPhaseBorrow },

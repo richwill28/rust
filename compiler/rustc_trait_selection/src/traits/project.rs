@@ -951,7 +951,7 @@ fn assemble_candidates_from_impls<'cx, 'tcx>(
                             // transmute checking and polymorphic MIR optimizations could
                             // get a result which isn't correct for all monomorphizations.
                             match selcx.infcx.typing_mode() {
-                                TypingMode::Coherence
+                                TypingMode::Coherence { .. }
                                 | TypingMode::Analysis { .. }
                                 | TypingMode::Borrowck { .. }
                                 | TypingMode::PostBorrowckAnalysis { .. } => {
@@ -1572,7 +1572,14 @@ fn confirm_fn_pointer_candidate<'cx, 'tcx>(
 ) -> Progress<'tcx> {
     let tcx = selcx.tcx();
     let fn_type = selcx.infcx.shallow_resolve(obligation.predicate.self_ty());
-    let sig = fn_type.fn_sig(tcx);
+    let mut sig = fn_type.fn_sig(tcx);
+    if let ty::FnDef(def_id, _) = *fn_type.kind() {
+        sig = sig.map_bound(|sig| {
+            tcx.view_fn_trait_sig(def_id, sig, || {
+                selcx.infcx.resolve_vars_if_possible(obligation.predicate.args.type_at(1))
+            })
+        });
+    }
     let Normalized { value: sig, obligations } = normalize_with_depth(
         selcx,
         obligation.param_env,
@@ -1794,7 +1801,14 @@ fn confirm_async_closure_candidate<'cx, 'tcx>(
                 .rebind(ty::ProjectionPredicate { projection_term, term: term.into() })
         }
         ty::FnDef(..) | ty::FnPtr(..) => {
-            let bound_sig = self_ty.fn_sig(tcx);
+            let mut bound_sig = self_ty.fn_sig(tcx);
+            if let ty::FnDef(def_id, _) = *self_ty.kind() {
+                bound_sig = bound_sig.map_bound(|sig| {
+                    tcx.view_fn_trait_sig(def_id, sig, || {
+                        selcx.infcx.resolve_vars_if_possible(obligation.predicate.args.type_at(1))
+                    })
+                });
+            }
             let sig = bound_sig.skip_binder();
 
             let term = match item_name {

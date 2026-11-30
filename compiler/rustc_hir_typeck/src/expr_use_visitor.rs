@@ -568,11 +568,15 @@ impl<'tcx, Cx: TypeInformationCtxt<'tcx>, D: Delegate<'tcx>> ExprUseVisitor<'tcx
             }
 
             hir::ExprKind::AddrOf(_, m, base) => {
-                // &base
-                // make sure that the thing we are pointing out stays valid
-                // for the lifetime `scope_r` of the resulting ptr:
+                // The result type includes any view inferred from the expected type.
                 let bk = ty::BorrowKind::from_mutbl(m);
-                self.borrow_expr(base, bk)?;
+                if let ty::Ref(_, _, _, Some(view)) = *self.expr_ty(expr)?.kind() {
+                    let place = self.cat_expr(base)?;
+                    self.delegate.borrow_mut().borrow_with_view(&place, place.hir_id, bk, view);
+                    self.walk_expr(base)?;
+                } else {
+                    self.borrow_expr(base, bk)?;
+                }
             }
 
             hir::ExprKind::InlineAsm(asm) => {
@@ -972,12 +976,18 @@ impl<'tcx, Cx: TypeInformationCtxt<'tcx>, D: Delegate<'tcx>> ExprUseVisitor<'tcx
         );
 
         match *autoref {
-            adjustment::AutoBorrow::Ref(m, _) => {
-                self.delegate.borrow_mut().borrow(
-                    base_place,
-                    base_place.hir_id,
-                    ty::BorrowKind::from_mutbl(m.into()),
-                );
+            adjustment::AutoBorrow::Ref(m, view) => {
+                // A method call inside a closure can borrow just the fields in its receiver view.
+                let bk = ty::BorrowKind::from_mutbl(m.into());
+                match view {
+                    Some(view) => self.delegate.borrow_mut().borrow_with_view(
+                        base_place,
+                        base_place.hir_id,
+                        bk,
+                        view,
+                    ),
+                    None => self.delegate.borrow_mut().borrow(base_place, base_place.hir_id, bk),
+                }
             }
 
             adjustment::AutoBorrow::RawPtr(m) => {

@@ -357,13 +357,18 @@ impl<'tcx, P: Printer<'tcx> + std::fmt::Write> Print<'tcx, P> for ty::Instance<'
             ty::InstanceKind::ReifyShim(_, Some(ty::ReifyReason::FnPtr)) => {
                 cx.write_str(" - shim(reify-fnptr)")?
             }
+            ty::InstanceKind::ReifyShim(_, Some(ty::ReifyReason::ViewReceiver)) => {
+                cx.write_str(" - shim(view receiver)")?
+            }
             ty::InstanceKind::ReifyShim(_, Some(ty::ReifyReason::Vtable)) => {
                 cx.write_str(" - shim(reify-vtable)")?
             }
             ty::InstanceKind::ThreadLocalShim(_) => cx.write_str(" - shim(tls)")?,
             ty::InstanceKind::Intrinsic(_) => cx.write_str(" - intrinsic")?,
             ty::InstanceKind::Virtual(_, num) => cx.write_str(&format!(" - virtual#{num}"))?,
-            ty::InstanceKind::FnPtrShim(_, ty) => cx.write_str(&format!(" - shim({ty})"))?,
+            ty::InstanceKind::FnPtrShim(_, args) => {
+                cx.write_str(&format!(" - shim({})", args.type_at(0)))?
+            }
             ty::InstanceKind::ClosureOnceShim { .. } => cx.write_str(" - shim")?,
             ty::InstanceKind::ConstructCoroutineInClosureShim { .. } => cx.write_str(" - shim")?,
             ty::InstanceKind::DropGlue(_, None) => cx.write_str(" - shim(None)")?,

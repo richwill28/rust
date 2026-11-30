@@ -765,6 +765,48 @@ impl<'tcx> LayoutOfHelpers<'tcx> for LayoutCx<'tcx> {
     }
 }
 
+/// Returns whether a view-typed argument is eligible for LLVM's `noalias` attribute.
+fn view_allows_noalias<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: ty::TypingEnv<'tcx>,
+    referent: Ty<'tcx>,
+    mutability: hir::Mutability,
+    view: ty::View<'tcx>,
+) -> bool {
+    if view.is_empty() || (mutability.is_mut() && !referent.is_unpin(tcx, typing_env)) {
+        return false;
+    }
+    // LLVM attaches `noalias` to the parameter, so every selected field must qualify.
+    view.iter().all(|entry| {
+        let mut ty = referent;
+        for &name in entry.path {
+            let ty::Adt(adt, args) = *ty.kind() else { return false };
+            // A field inside an `UnsafeCell` can change even if its own type is `Freeze`.
+            if !adt.is_struct() || adt.is_unsafe_cell() {
+                return false;
+            }
+            let Some(field) = adt.non_enum_variant().fields.iter().find(|f| f.name == name) else {
+                return false;
+            };
+            let Ok(field_ty) = tcx.try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+            else {
+                return false;
+            };
+            // A struct can implement `Unpin` even when one of its fields is `!Unpin`.
+            if entry.mutbl.is_mut() && !field_ty.is_unpin(tcx, typing_env) {
+                return false;
+            }
+            ty = field_ty;
+        }
+        !entry.path.is_empty()
+            && match entry.mutbl {
+                hir::Mutability::Mut => mutability.is_mut(),
+                // `noalias` permits shared reads as long as the field stays unchanged.
+                hir::Mutability::Not => ty.is_freeze(tcx, typing_env),
+            }
+    })
+}
+
 impl<'tcx, C> TyAbiInterface<'tcx, C> for Ty<'tcx>
 where
     C: HasTyCtxt<'tcx> + HasTypingEnv<'tcx>,
@@ -1032,16 +1074,26 @@ where
                     safe: None,
                 })
             }
-            ty::Ref(_, ty, mt, _) if offset.bytes() == 0 => {
+            ty::Ref(_, ty, mt, view) if offset.bytes() == 0 => {
                 // Use conservative pointer kind if not optimizing. This saves us the
                 // Freeze/Unpin queries, and can save time in the codegen backend (noalias
                 // attributes in LLVM have compile-time cost even in unoptimized builds).
                 let optimize = tcx.sess.opts.optimize != OptLevel::No;
-                let kind = match mt {
-                    hir::Mutability::Not => {
+                let kind = match (view, mt) {
+                    (Some(view), _) => {
+                        let allows_noalias =
+                            optimize && view_allows_noalias(tcx, typing_env, ty, mt, view);
+                        match mt {
+                            hir::Mutability::Not => {
+                                PointerKind::SharedView { frozen: allows_noalias }
+                            }
+                            hir::Mutability::Mut => PointerKind::MutableView { allows_noalias },
+                        }
+                    }
+                    (None, hir::Mutability::Not) => {
                         PointerKind::SharedRef { frozen: optimize && ty.is_freeze(tcx, typing_env) }
                     }
-                    hir::Mutability::Mut => {
+                    (None, hir::Mutability::Mut) => {
                         PointerKind::MutableRef { unpin: optimize && ty.is_unpin(tcx, typing_env) }
                     }
                 };

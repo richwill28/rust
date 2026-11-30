@@ -1,0 +1,94 @@
+error[E0119]: conflicting implementations of trait `Whole` for type `&State`
+  --> $DIR/trait-impl-view-coherence.rs:11:1
+   |
+LL | impl Whole for &State {}
+   | --------------------- first implementation here
+LL | impl Whole for &{a} State {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `&State`
+
+error[E0119]: conflicting implementations of trait `Fields` for type `&{a} State`
+  --> $DIR/trait-impl-view-coherence.rs:15:1
+   |
+LL | impl Fields for &{a} State {}
+   | -------------------------- first implementation here
+LL | impl Fields for &{b} State {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `&{a} State`
+
+error[E0119]: conflicting implementations of trait `Permission` for type `&mut {a} State`
+  --> $DIR/trait-impl-view-coherence.rs:19:1
+   |
+LL | impl Permission for &mut {a} State {}
+   | ---------------------------------- first implementation here
+LL | impl Permission for &mut {mut a} State {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `&mut {a} State`
+
+error[E0119]: conflicting implementations of trait `Nested` for type `Wrapper<&{a} State>`
+  --> $DIR/trait-impl-view-coherence.rs:25:1
+   |
+LL | impl Nested for Wrapper<&{a} State> {}
+   | ----------------------------------- first implementation here
+LL | impl Nested for Wrapper<&{b} State> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `Wrapper<&{a} State>`
+
+error[E0119]: conflicting implementations of trait `Argument<&{a} State>` for type `()`
+  --> $DIR/trait-impl-view-coherence.rs:29:1
+   |
+LL | impl Argument<&{a} State> for () {}
+   | -------------------------------- first implementation here
+LL | impl Argument<&{b} State> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `()`
+
+error[E0119]: conflicting implementations of trait `Callback` for type `for<'a> fn(&'a {a} State)`
+  --> $DIR/trait-impl-view-coherence.rs:33:1
+   |
+LL | impl Callback for for<'a> fn(&'a {a} State) {}
+   | ------------------------------------------- first implementation here
+LL | impl Callback for for<'b> fn(&'b {b} State) {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `for<'a> fn(&'a {a} State)`
+   |
+   = note: this behavior recently changed as a result of a bug fix; see rust-lang/rust#56105 for details
+
+error[E0119]: conflicting implementations of trait `Projected` for type `&'static {a} State`
+  --> $DIR/trait-impl-view-coherence.rs:53:1
+   |
+LL | impl Projected for <Left as Project>::Out {}
+   | ----------------------------------------- first implementation here
+LL | impl Projected for <Right as Project>::Out {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `&'static {a} State`
+
+error[E0119]: conflicting implementations of trait `Repeat` for type `(&{a} State, &{a} State)`
+  --> $DIR/trait-impl-view-coherence.rs:57:1
+   |
+LL | impl<T> Repeat for (T, T) {}
+   | ------------------------- first implementation here
+LL | impl Repeat for (&{a} State, &{b} State) {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `(&{a} State, &{a} State)`
+
+error[E0119]: conflicting implementations of trait `ByProjection` for type `Wrapper<Right>`
+  --> $DIR/trait-impl-view-coherence.rs:61:1
+   |
+LL | impl<T: Project<Out = &'static {a} State>> ByProjection for Wrapper<T> {}
+   | ---------------------------------------------------------------------- first implementation here
+LL | impl ByProjection for Wrapper<Right> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `Wrapper<Right>`
+
+error[E0119]: conflicting implementations of trait `ByMarker` for type `&{b} State`
+  --> $DIR/trait-impl-view-coherence.rs:68:1
+   |
+LL | impl<T: Marker> ByMarker for T {}
+   | ------------------------------ first implementation here
+LL | impl ByMarker for &{b} State {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `&{b} State`
+
+error[E0119]: conflicting implementations of trait `Upstream<Local>` for type `&State`
+  --> $DIR/trait-impl-view-coherence.rs:73:1
+   |
+LL | impl Upstream<Local> for &{a} State {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: conflicting implementation in crate `view_impl_coherence`:
+           - impl<T> Upstream<T> for &State;
+
+error: aborting due to 11 previous errors
+
+For more information about this error, try `rustc --explain E0119`.

@@ -689,28 +689,22 @@ fn codegen_stmt<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, cur_block: Block, stmt:
                     lval.write_cvalue(fx, res);
                 }
                 Rvalue::Cast(
-                    CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer, _),
+                    CastKind::PointerCoercion(
+                        coercion @ (PointerCoercion::ReifyFnPointer
+                        | PointerCoercion::ReifyViewReceiver),
+                        _,
+                    ),
                     ref operand,
                     to_ty,
                 ) => {
                     let from_ty = fx.monomorphize(operand.ty(&fx.mir.local_decls, fx.tcx));
                     let to_layout = fx.layout_of(fx.monomorphize(to_ty));
-                    match *from_ty.kind() {
-                        ty::FnDef(def_id, args) => {
-                            let func_ref = fx.get_function_ref(
-                                Instance::resolve_for_fn_ptr(
-                                    fx.tcx,
-                                    ty::TypingEnv::fully_monomorphized(),
-                                    def_id,
-                                    args,
-                                )
-                                .unwrap(),
-                            );
-                            let func_addr = fx.bcx.ins().func_addr(fx.pointer_type, func_ref);
-                            lval.write_cvalue(fx, CValue::by_val(func_addr, to_layout));
-                        }
-                        _ => bug!("Trying to ReifyFnPointer on non FnDef {:?}", from_ty),
-                    }
+                    let instance = coercion
+                        .reify_fn(fx.tcx, ty::TypingEnv::fully_monomorphized(), from_ty)
+                        .unwrap();
+                    let func_ref = fx.get_function_ref(instance);
+                    let func_addr = fx.bcx.ins().func_addr(fx.pointer_type, func_ref);
+                    lval.write_cvalue(fx, CValue::by_val(func_addr, to_layout));
                 }
                 Rvalue::Cast(
                     CastKind::PointerCoercion(PointerCoercion::UnsafeFnPointer, _),

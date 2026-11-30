@@ -5,12 +5,15 @@ use rustc_hir::lang_items::LangItem;
 use rustc_macros::{HashStable, TyDecodable, TyEncodable, TypeFoldable, TypeVisitable};
 use rustc_span::Span;
 
-use crate::ty::{Ty, TyCtxt, View};
+use crate::ty::{self, Instance, Ty, TyCtxt, TypingEnv, View};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, TyEncodable, TyDecodable, Hash, HashStable)]
 pub enum PointerCoercion {
     /// Go from a fn-item type to a fn-pointer type.
     ReifyFnPointer,
+
+    /// Take the address of an adapter that reborrows a method's receiver with its declared view.
+    ReifyViewReceiver,
 
     /// Go from a safe fn pointer to an unsafe fn pointer.
     UnsafeFnPointer,
@@ -36,6 +39,81 @@ pub enum PointerCoercion {
     /// type. Codegen backends and miri figure out what has to be done
     /// based on the precise source/target type at hand.
     Unsize,
+}
+
+impl<'tcx> TyCtxt<'tcx> {
+    /// Select the signature of a method item acting as an `Fn` over `args`.
+    pub fn view_fn_trait_sig(
+        self,
+        def_id: DefId,
+        sig: ty::FnSig<'tcx>,
+        args: impl FnOnce() -> Ty<'tcx>,
+    ) -> ty::FnSig<'tcx> {
+        // Resolve inference variables in the caller's arguments only for viewed methods.
+        if sig.inputs().first().is_some_and(|ty| matches!(ty.kind(), ty::Ref(_, _, _, Some(_))))
+            && let ty::Tuple(inputs) = args().kind()
+            && let Some(&receiver) = inputs.first()
+            && let Some(sig) = self.view_receiver_adapter_sig(def_id, sig, receiver)
+        {
+            return sig;
+        }
+        // With unconstrained arguments, retain the declared signature for inference.
+        sig
+    }
+
+    /// Select the receiver adapter for an inherent method when its caller supplies
+    /// an ordinary reference of the same mutability. The caller must still relate
+    /// the complete signatures, including the receiver lifetime and return type.
+    pub fn view_receiver_adapter_sig(
+        self,
+        def_id: DefId,
+        sig: ty::FnSig<'tcx>,
+        expected_receiver: Ty<'tcx>,
+    ) -> Option<ty::FnSig<'tcx>> {
+        let ty::Ref(_, _, actual, Some(_)) = *sig.inputs().first()?.kind() else { return None };
+        if !matches!(expected_receiver.kind(), ty::Ref(_, _, expected, None) if *expected == actual)
+            || !self.opt_associated_item(def_id).is_some_and(|item| {
+                item.is_method() && matches!(item.container, ty::AssocContainer::InherentImpl)
+            })
+            || sig.abi != rustc_abi::ExternAbi::Rust
+            || sig.c_variadic
+        {
+            return None;
+        }
+        self.full_view_receiver_sig(sig)
+    }
+
+    /// The signature of a callback that accepts an ordinary receiver and reborrows
+    /// it with the method's view. All other inputs, the result, and their lifetimes
+    /// come from the original signature.
+    pub fn full_view_receiver_sig(self, sig: ty::FnSig<'tcx>) -> Option<ty::FnSig<'tcx>> {
+        let receiver = sig.inputs().first()?;
+        let ty::Ref(region, pointee, mutability, Some(_)) = *receiver.kind() else { return None };
+        let mut tys = sig.inputs_and_output.to_vec();
+        tys[0] = Ty::new_ref(self, region, pointee, mutability, None);
+        Some(ty::FnSig { inputs_and_output: self.mk_type_list(&tys), ..sig })
+    }
+}
+
+impl PointerCoercion {
+    /// Resolves the function whose address this function-item coercion produces.
+    pub fn reify_fn<'tcx>(
+        self,
+        tcx: TyCtxt<'tcx>,
+        typing_env: TypingEnv<'tcx>,
+        fn_ty: Ty<'tcx>,
+    ) -> Option<Instance<'tcx>> {
+        let ty::FnDef(def_id, args) = *fn_ty.kind() else {
+            crate::bug!("cannot reify function item {fn_ty}");
+        };
+        match self {
+            Self::ReifyFnPointer => Instance::resolve_for_fn_ptr(tcx, typing_env, def_id, args),
+            Self::ReifyViewReceiver => {
+                Instance::resolve_for_view_receiver(tcx, typing_env, def_id, args)
+            }
+            _ => crate::bug!("unexpected function-item coercion {self:?}"),
+        }
+    }
 }
 
 /// Represents coercing a value to a different type of value.

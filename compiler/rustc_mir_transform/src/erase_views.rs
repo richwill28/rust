@@ -1,13 +1,10 @@
-//! Experimental lowering of checked view references to runtime references.
+//! Removes views from borrow expressions and lowers reference types after borrow checking.
 //!
-//! Enabled by default; opt out with `-Zmir-enable-passes=-EraseViews`.
-//! Nominal type and instance
-//! arguments retain their semantic identity: erasure must not select a different
-//! trait implementation. Only the reference representation in MIR is lowered.
+//! This pass is enabled by default. Disable it with `-Zmir-enable-passes=-EraseViews`.
 
 use rustc_middle::mir::visit::{MutVisitor, TyContext};
 use rustc_middle::mir::{Body, Location, Rvalue};
-use rustc_middle::ty::{self, Ty, TyCtxt, TypeFoldable, TypeFolder, TypeSuperFoldable};
+use rustc_middle::ty::{Ty, TyCtxt};
 use rustc_session::Session;
 
 pub(super) struct EraseViews;
@@ -37,40 +34,7 @@ impl<'tcx> crate::MirPass<'tcx> for EraseViews {
 }
 
 pub(super) fn runtime_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Ty<'tcx> {
-    ty.fold_with(&mut RuntimeTypes { tcx })
-}
-
-struct RuntimeTypes<'tcx> {
-    tcx: TyCtxt<'tcx>,
-}
-
-impl<'tcx> TypeFolder<TyCtxt<'tcx>> for RuntimeTypes<'tcx> {
-    fn cx(&self) -> TyCtxt<'tcx> {
-        self.tcx
-    }
-
-    fn fold_ty(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
-        // These arguments determine nominal/instance identity, not just layout.
-        if matches!(
-            ty.kind(),
-            ty::Adt(..)
-                | ty::FnDef(..)
-                | ty::Closure(..)
-                | ty::Coroutine(..)
-                | ty::CoroutineClosure(..)
-                | ty::CoroutineWitness(..)
-                | ty::Alias(..)
-                | ty::Dynamic(..)
-        ) {
-            return ty;
-        }
-        let ty = ty.super_fold_with(self);
-        if let ty::Ref(region, referent, mutability, Some(_)) = *ty.kind() {
-            Ty::new_ref(self.tcx, region, referent, mutability, None)
-        } else {
-            ty
-        }
-    }
+    tcx.erase_views_for_runtime(ty)
 }
 
 struct EraseViewsVisitor<'tcx> {

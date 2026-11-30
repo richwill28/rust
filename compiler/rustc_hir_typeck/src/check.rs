@@ -81,13 +81,12 @@ pub(super) fn check_fn<'a, 'tcx>(
 
         let ty: Option<&hir::Ty<'_>> = inputs_hir.and_then(|h| h.get(idx));
 
-        // Check view type well-formedness for this parameter and collect view constraints.
+        // Record the parameter's view before checking field accesses in the body.
         if let Some(hir_ty) = ty {
-            if let Err(_guar) = fcx.check_view_ty_wf(hir_ty) {
+            if let Err(_guar) = fcx.check_view_ty_wf(hir_ty, param_ty) {
                 // Error already reported
             }
-            // Collect view constraint if this parameter has a view type.
-            fcx.collect_view_constraint_from_param(param, hir_ty);
+            fcx.collect_view_constraint_from_param(param, hir_ty, param_ty);
         }
 
         let ty_span = ty.map(|ty| ty.span);
@@ -137,7 +136,7 @@ pub(super) fn check_fn<'a, 'tcx>(
 
     // Check view type well-formedness for the return type.
     if let hir::FnRetTy::Return(ret_ty) = &decl.output {
-        if let Err(_guar) = fcx.check_view_ty_wf(ret_ty) {
+        if let Err(_guar) = fcx.check_view_ty_wf(ret_ty, declared_ret_ty) {
             // Error already reported
         }
         // TODO: Collect return type view constraint and verify that all return expressions

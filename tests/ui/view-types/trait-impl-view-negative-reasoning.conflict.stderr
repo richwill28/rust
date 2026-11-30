@@ -1,0 +1,53 @@
+error[E0751]: found both positive and negative implementation of trait `Polarity` for type `&{a} State`:
+  --> $DIR/trait-impl-view-negative-reasoning.rs:37:1
+   |
+LL | impl Polarity for &{a} State {}
+   | ---------------------------- positive implementation here
+LL | #[cfg(conflict)]
+LL | impl !Polarity for &{b} State {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ negative implementation here
+
+error[E0119]: conflicting implementations of trait `Checked` for type `(&{b} State, &{a} State)`
+  --> $DIR/trait-impl-view-negative-reasoning.rs:50:5
+   |
+LL |     impl<T: Bound> Checked for (T, &{a} State) {}
+   |     ------------------------------------------ first implementation here
+LL |     impl Checked for (&{b} State, &{b} State) {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `(&{b} State, &{a} State)`
+
+error[E0119]: conflicting implementations of trait `repeated::LeftFirst` for type `(&{a} State, &{a} State)`
+  --> $DIR/trait-impl-view-negative-reasoning.rs:64:5
+   |
+LL |     impl<T: Bound> LeftFirst for (T, T) {}
+   |     ----------------------------------- first implementation here
+LL |     impl LeftFirst for (&{a} State, &{b} State) {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `(&{a} State, &{a} State)`
+
+error[E0119]: conflicting implementations of trait `repeated::RightFirst` for type `(&{b} State, &{b} State)`
+  --> $DIR/trait-impl-view-negative-reasoning.rs:69:5
+   |
+LL |     impl<T: Bound> RightFirst for (T, T) {}
+   |     ------------------------------------ first implementation here
+LL |     impl RightFirst for (&{b} State, &{a} State) {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `(&{b} State, &{b} State)`
+
+error[E0119]: conflicting implementations of trait `projected::LeftFirst` for type `(_, _)`
+  --> $DIR/trait-impl-view-negative-reasoning.rs:94:5
+   |
+LL |     impl<T: Bound> LeftFirst for (T, T) {}
+   |     ----------------------------------- first implementation here
+LL |     impl LeftFirst for (<u8 as Source>::Out, <u16 as Source>::Out) {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `(_, _)`
+
+error[E0119]: conflicting implementations of trait `projected::RightFirst` for type `(_, _)`
+  --> $DIR/trait-impl-view-negative-reasoning.rs:99:5
+   |
+LL |     impl<T: Bound> RightFirst for (T, T) {}
+   |     ------------------------------------ first implementation here
+LL |     impl RightFirst for (<u16 as Source>::Out, <u8 as Source>::Out) {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `(_, _)`
+
+error: aborting due to 6 previous errors
+
+Some errors have detailed explanations: E0119, E0751.
+For more information about an error, try `rustc --explain E0119`.

@@ -1178,12 +1178,7 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
         self.body
     }
 
-    /// Checks an access to the given place to see if it is allowed. Examines the set of borrows
-    /// that are in scope, as well as which paths have been initialized, to ensure that (a) the
-    /// place is initialized and (b) it is not borrowed in some way that would prevent this
-    /// access.
-    ///
-    /// Returns `true` if an error is reported.
+    /// Reports an error if the access lacks permission or conflicts with a live borrow.
     fn access_place(
         &mut self,
         location: Location,
@@ -1217,6 +1212,21 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
             return;
         }
 
+        if let Some(reference_ty) = self.view_access_denied(place_span.0, rw) {
+            let err = self.dcx().create_err(session_diagnostics::ViewAccessDenied {
+                span: place_span.1,
+                reference_ty,
+            });
+            self.buffer_error(err);
+            self.access_place_error_reported.insert((place_span.0, place_span.1));
+            if matches!(rw, Reservation(_)) {
+                self.reservation_error_reported.insert(place_span.0);
+            }
+            return;
+        }
+
+        // A view can permit writing a field that stores an ordinary shared reference.
+        // Dereferencing that reference still requires the usual mutability check.
         let mutability_error = self.check_access_permissions(
             place_span,
             rw,
@@ -1230,6 +1240,85 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
             debug!("access_place: logging error place_span=`{:?}` kind=`{:?}`", place_span, kind);
             self.access_place_error_reported.insert((place_span.0, place_span.1));
         }
+    }
+
+    /// Returns the type of the first reference whose view forbids this access, if any.
+    fn view_access_denied(&self, place: Place<'tcx>, access: ReadOrWrite) -> Option<Ty<'tcx>> {
+        // Fake borrows protect match evaluation but do not grant source-level
+        // access. Their eventual field reads/borrows are checked separately.
+        if matches!(access, Read(ReadKind::Borrow(BorrowKind::Fake(_)))) {
+            return None;
+        }
+
+        let tcx = self.infcx.tcx;
+        // Each dereference can introduce its own view, including in an implicit receiver reborrow.
+        for (deref_index, projection) in place.projection.iter().enumerate() {
+            if projection != ProjectionElem::Deref {
+                continue;
+            }
+            let base =
+                PlaceRef { local: place.local, projection: &place.projection[..deref_index] };
+            let reference_ty = base.ty(self.body, tcx).ty;
+            let ty::Ref(_, referent_ty, _, Some(view)) = *reference_ty.kind() else {
+                continue;
+            };
+
+            // Mutating through a raw pointer only reads the pointer on the way
+            // to its target. Unsafe code remains responsible for that target.
+            let through_raw_pointer = place.projection[deref_index + 1..].iter().enumerate().any(
+                |(offset, projection)| {
+                    if *projection != ProjectionElem::Deref {
+                        return false;
+                    }
+                    let prefix = PlaceRef {
+                        local: place.local,
+                        projection: &place.projection[..deref_index + 1 + offset],
+                    };
+                    prefix.ty(self.body, tcx).ty.is_raw_ptr()
+                },
+            );
+            let needs_mutable = !matches!(access, Read(_)) && !through_raw_pointer;
+
+            let mut path = Vec::new();
+            let mut current_ty = referent_ty;
+            for projection in &place.projection[deref_index + 1..] {
+                let ProjectionElem::Field(index, field_ty) = *projection else {
+                    break;
+                };
+                let ty::Adt(adt, _) = current_ty.kind() else {
+                    break;
+                };
+                // Views only contain struct paths. A selected struct field may
+                // itself contain tuples or enums; its permission covers them.
+                if !adt.is_struct() {
+                    break;
+                }
+                path.push(adt.non_enum_variant().fields[index].name);
+                current_ty = field_ty;
+            }
+
+            // Permission for a field extends to its subfields.
+            let covers = |path: &[Symbol]| {
+                view.iter().any(|entry| {
+                    path.starts_with(entry.path) && (!needs_mutable || entry.mutbl.is_mut())
+                })
+            };
+            let allowed = if path.is_empty() {
+                // Accessing the whole struct requires the requested permission on every field.
+                match referent_ty.kind() {
+                    ty::Adt(adt, _) if adt.is_struct() => {
+                        adt.non_enum_variant().fields.iter().all(|field| covers(&[field.name]))
+                    }
+                    _ => false,
+                }
+            } else {
+                covers(&path)
+            };
+            if !allowed {
+                return Some(reference_ty);
+            }
+        }
+        None
     }
 
     fn borrows_in_scope<'s>(
@@ -1270,7 +1359,18 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
             (sd, place_span.0),
             self.borrow_set,
             |borrow_index| borrows_in_scope.contains(borrow_index),
-            |this, borrow_index, borrow| match (rw, borrow.kind) {
+            |this, borrow_index, borrow| match (
+                rw,
+                places_conflict::borrow_kind_for_access(
+                    this.infcx.tcx,
+                    this.body,
+                    borrow.borrowed_place,
+                    borrow.kind,
+                    borrow.view,
+                    place_span.0.as_ref(),
+                    sd,
+                ),
+            ) {
                 // Obviously an activation is compatible with its own
                 // reservation (or even prior activating uses of same
                 // borrow); so don't check if they interfere.
@@ -1306,7 +1406,7 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
                     ControlFlow::Continue(())
                 }
 
-                (Read(kind), BorrowKind::Mut { .. }) => {
+                (Read(kind), issued_kind @ BorrowKind::Mut { .. }) => {
                     // Reading from mere reservations of mutable-borrows is OK.
                     if !is_active(this.dominators(), borrow, location) {
                         assert!(borrow.kind.allows_two_phase_borrow());
@@ -1321,15 +1421,20 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
                             this.buffer_error(err);
                         }
                         ReadKind::Borrow(bk) => {
-                            let err =
-                                this.report_conflicting_borrow(location, place_span, bk, borrow);
+                            let err = this.report_conflicting_borrow(
+                                location,
+                                place_span,
+                                bk,
+                                issued_kind,
+                                borrow,
+                            );
                             this.buffer_error(err);
                         }
                     }
                     ControlFlow::Break(())
                 }
 
-                (Reservation(kind) | Activation(kind, _) | Write(kind), _) => {
+                (Reservation(kind) | Activation(kind, _) | Write(kind), issued_kind) => {
                     match rw {
                         Reservation(..) => {
                             debug!(
@@ -1352,8 +1457,13 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
                     error_reported = true;
                     match kind {
                         WriteKind::MutableBorrow(bk) => {
-                            let err =
-                                this.report_conflicting_borrow(location, place_span, bk, borrow);
+                            let err = this.report_conflicting_borrow(
+                                location,
+                                place_span,
+                                bk,
+                                issued_kind,
+                                borrow,
+                            );
                             this.buffer_error(err);
                         }
                         WriteKind::StorageDeadOrDrop => this
@@ -2741,138 +2851,6 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
         }
     }
 
-    /// Check if `place` passes through a Deref of a view-typed reference,
-    /// and if so, whether the full field path from the Deref to the end
-    /// of the place is mutable according to the view.
-    ///
-    /// Given `r: &mut {mut a, b} S`, the view grants mutable access to
-    /// field `a` but only shared access to field `b`. Examples:
-    ///
-    /// - `(*r).a`     -> `Some(Ok(..))`: `a` is `mut` in the view.
-    /// - `(*r).a.x`   -> `Some(Ok(..))`: `mut a` covers subfields of `a`.
-    /// - `(*r).b`     -> `Some(Err(..))`: `b` is shared in the view.
-    /// - `(*r).c`     -> `Some(Err(..))`: `c` is not in the view at all.
-    /// - `*r`         -> `None`: bare Deref with no field; `is_mutable()`
-    ///                   handles this via its `ProjectionElem::Deref` arm.
-    /// - `x.f`        -> `None`: no view-ref Deref in the place;
-    ///                   `is_mutable()` handles via normal recursion.
-    ///
-    /// For nested view field paths like `&mut {mut a.b} S`:
-    ///
-    /// - `(*r).a.b`   -> `Some(Ok(..))`: full path `a.b` matches `mut a.b`.
-    /// - `(*r).a.b.x` -> `Some(Ok(..))`: `mut a.b` covers subfields.
-    /// - `(*r).a`     -> `Some(Err(..))`: `a` alone is a *parent* of the
-    ///                   view field `a.b`, not covered by it.
-    fn check_view_path_mutability(
-        &self,
-        place: PlaceRef<'tcx>,
-        is_local_mutation_allowed: LocalMutationIsAllowed,
-    ) -> Option<Result<RootPlace<'tcx>, PlaceRef<'tcx>>> {
-        let tcx = self.infcx.tcx;
-        let body = self.body();
-
-        // Find the last Deref in the projection that goes through a view-ref.
-        let mut view_deref_idx = None;
-        for (i, &proj) in place.projection.iter().enumerate() {
-            if proj == ProjectionElem::Deref {
-                let base = PlaceRef { local: place.local, projection: &place.projection[..i] };
-                let base_ty = base.ty(body, tcx).ty;
-                if let ty::Ref(_, _, hir::Mutability::Mut, Some(_)) = base_ty.kind() {
-                    view_deref_idx = Some(i);
-                }
-            }
-        }
-        let deref_idx = view_deref_idx?;
-
-        // Extract the view from the reference type.
-        let deref_base =
-            PlaceRef { local: place.local, projection: &place.projection[..deref_idx] };
-        let ref_ty = deref_base.ty(body, tcx).ty;
-        let ty::Ref(_, _, _, Some(view)) = ref_ty.kind() else {
-            return None;
-        };
-
-        // Build the field name path from projections after the Deref.
-        let suffix = &place.projection[deref_idx + 1..];
-        if suffix.is_empty() {
-            // Accessing the Deref itself (e.g. `*ref`), not a field.
-            // Return None so `is_mutable()` falls through to its
-            // projection-by-projection recursion, which handles the
-            // Deref via the `ty::Ref(_, _, mutbl, _)` arm.
-            return None;
-        }
-
-        let mut access_path: Vec<Symbol> = Vec::new();
-        let mut current_ty =
-            PlaceRef { local: place.local, projection: &place.projection[..=deref_idx] }
-                .ty(body, tcx)
-                .ty;
-        for &proj_elem in suffix {
-            match proj_elem {
-                ProjectionElem::Field(idx, ty) => {
-                    if let Some(adt_def) = current_ty.ty_adt_def() {
-                        if let Some(field_def) =
-                            adt_def.non_enum_variant().fields.get(idx)
-                        {
-                            access_path.push(field_def.name);
-                            current_ty = ty;
-                        } else {
-                            // Can't resolve field; fall back to `is_mutable()`'s
-                            // projection-by-projection recursion.
-                            return None;
-                        }
-                    } else {
-                        return None;
-                    }
-                }
-                _ => {
-                    // Non-field projection (Index, Deref, etc.) after the view.
-                    // Stop building the path; the portion we have is enough to
-                    // match against the view. If we gathered at least one field,
-                    // proceed with matching. Otherwise, fall back to
-                    // `is_mutable()`'s projection-by-projection recursion.
-                    if access_path.is_empty() {
-                        return None;
-                    }
-                    break;
-                }
-            }
-        }
-
-        if access_path.is_empty() {
-            return None;
-        }
-
-        // Match access_path against view field paths.
-        // A `mut` view field whose path is a prefix of (or equal to) the
-        // access path makes the place mutable. A shared view field whose
-        // path is a prefix makes it immutable. If no view field's path is
-        // a prefix, the access is not covered by the view.
-        for vf in view.iter() {
-            let vf_path = vf.path;
-            // Check if vf_path is a prefix of (or equal to) access_path.
-            if access_path.len() >= vf_path.len()
-                && access_path[..vf_path.len()] == *vf_path
-            {
-                return Some(match vf.mutbl {
-                    hir::Mutability::Not => Err(place),
-                    hir::Mutability::Mut => {
-                        let mode = match self.is_upvar_field_projection(place) {
-                            Some(field) if self.upvars[field.index()].is_by_ref() => {
-                                is_local_mutation_allowed
-                            }
-                            _ => LocalMutationIsAllowed::Yes,
-                        };
-                        self.is_mutable(deref_base, mode)
-                    }
-                });
-            }
-        }
-
-        // No view field covers this access path → not mutable.
-        Some(Err(place))
-    }
-
     /// Whether this value can be written or borrowed mutably.
     /// Returns the root place if the place passed in is a projection.
     fn is_mutable(
@@ -2881,27 +2859,6 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
         is_local_mutation_allowed: LocalMutationIsAllowed,
     ) -> Result<RootPlace<'tcx>, PlaceRef<'tcx>> {
         debug!("is_mutable: place={:?}, is_local...={:?}", place, is_local_mutation_allowed);
-
-        // The recursive one-projection-at-a-time design can't properly
-        // handle multi-segment view field paths like `mut a.b`. When the
-        // recursion reaches `(*ref).a`, it has already stripped the `.b`
-        // and can't distinguish "direct write to `a`" from "intermediate
-        // step while checking `(*ref).a.b`". We solve this by checking
-        // the FULL place here, before recursion.
-        //
-        // Scan the projection for the last Deref through a view-ref.
-        // If found, build the complete field name path from the Deref to
-        // the end of the place, and match against view field paths:
-        //   - A `mut` view field whose path is a prefix of (or equal to)
-        //     the access path -> mutable (recurse on deref_base for
-        //     uniqueness).
-        //   - A shared view field whose path is a prefix of the access
-        //     path -> not mutable.
-        //   - No matching prefix -> not mutable (field not covered by
-        //     view, or access is to a parent of a view field).
-        if let Some(result) = self.check_view_path_mutability(place, is_local_mutation_allowed) {
-            return result;
-        }
 
         match place.last_projection() {
             None => {
@@ -2934,8 +2891,6 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
 
                         // Check the kind of deref to decide
                         match base_ty.kind() {
-                            // Per-field mutability is already resolved
-                            // by `check_view_path_mutability` at the top.
                             ty::Ref(_, _, mutbl, _) => {
                                 match mutbl {
                                     // Shared borrowed data is never mutable
@@ -2996,8 +2951,6 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
                     | ProjectionElem::OpaqueCast { .. }
                     | ProjectionElem::Downcast(..)
                     | ProjectionElem::UnwrapUnsafeBinder(_) => {
-                        // Per-field mutability is already resolved
-                        // by `check_view_path_mutability` at the top.
                         let upvar_field_projection = self.is_upvar_field_projection(place);
                         if let Some(field) = upvar_field_projection {
                             let upvar = &self.upvars[field.index()];

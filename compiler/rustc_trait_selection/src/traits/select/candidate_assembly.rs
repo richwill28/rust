@@ -88,16 +88,14 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
                     // `Pointee` is automatically implemented for every type.
                     candidates.vec.push(BuiltinCandidate);
                 }
-                Some(LangItem::Unpin)
+                Some(LangItem::Unpin | LangItem::Freeze)
                     if matches!(
                         obligation.self_ty().skip_binder().kind(),
                         ty::Ref(_, _, _, Some(_))
                     ) =>
                 {
-                    // A view restricts access to the referent, not movement of the
-                    // reference itself. Like ordinary references, view references
-                    // are Unpin even when their referent is not. The ordinary
-                    // reference impls in core do not match a partial view.
+                    // Like `&T` and `&mut T`, a view-typed reference implements both traits
+                    // regardless of `T`. The impls in `core` only match ordinary references.
                     candidates.vec.push(BuiltinCandidate);
                 }
                 Some(LangItem::Sized) => {
@@ -851,7 +849,7 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
                         //
                         // Note that this is only sound as projection candidates of opaque types
                         // are always applicable for auto traits.
-                    } else if let TypingMode::Coherence = self.infcx.typing_mode() {
+                    } else if let TypingMode::Coherence { .. } = self.infcx.typing_mode() {
                         // We do not emit auto trait candidates for opaque types in coherence.
                         // Doing so can result in weird dependency cycles.
                         candidates.ambiguous = true;
@@ -1148,6 +1146,11 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
                 candidates.vec.push(BuiltinCandidate);
             }
 
+            // The shared-reference impls in `core` cannot match an explicit view.
+            ty::Ref(_, _, hir::Mutability::Not, Some(_)) => {
+                candidates.vec.push(BuiltinCandidate);
+            }
+
             // Implementations provided in libcore.
             ty::Uint(_)
             | ty::Int(_)
@@ -1157,7 +1160,7 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
             | ty::Char
             | ty::RawPtr(..)
             | ty::Never
-            | ty::Ref(_, _, hir::Mutability::Not, _)
+            | ty::Ref(_, _, hir::Mutability::Not, None)
             | ty::Array(..) => {}
 
             // FIXME(unsafe_binder): Should we conditionally

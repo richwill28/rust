@@ -1,0 +1,32 @@
+error: access is not permitted by reference type `&{inner.x} Outer`
+  --> $DIR/nested-view-method-fail.rs:36:9
+   |
+LL |         self.inner.read_y()
+   |         ^^^^^^^^^^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&mut {inner.x, mut inner.y} Outer`
+  --> $DIR/nested-view-method-fail.rs:40:9
+   |
+LL |         self.inner.write_x();
+   |         ^^^^^^^^^^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&{inner.x} Outer`
+  --> $DIR/nested-view-method-fail.rs:44:9
+   |
+LL |         self.inner.read_whole()
+   |         ^^^^^^^^^^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&{inner.x} Outer`
+  --> $DIR/nested-view-method-fail.rs:48:9
+   |
+LL |         self.inner.take()
+   |         ^^^^^^^^^^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&{inner.x} Outer`
+  --> $DIR/nested-view-method-fail.rs:52:23
+   |
+LL |         Inner::read_y(&self.inner)
+   |                       ^^^^^^^^^^^ this access exceeds the view's permissions
+
+error: aborting due to 5 previous errors
+

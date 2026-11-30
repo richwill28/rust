@@ -7,8 +7,8 @@ use rustc_abi::{ExternAbi, Integer};
 use rustc_data_structures::base_n::ToBaseN;
 use rustc_data_structures::fx::FxHashMap;
 use rustc_data_structures::intern::Interned;
-use rustc_data_structures::stable_hasher::StableHasher;
-use rustc_hashes::Hash64;
+use rustc_data_structures::stable_hasher::{HashStable, StableHasher};
+use rustc_hashes::{Hash64, Hash128};
 use rustc_hir as hir;
 use rustc_hir::def::CtorKind;
 use rustc_hir::def_id::{CrateNum, DefId};
@@ -18,7 +18,7 @@ use rustc_middle::ty::layout::IntegerExt;
 use rustc_middle::ty::print::{Print, PrintError, Printer};
 use rustc_middle::ty::{
     self, FloatTy, GenericArg, GenericArgKind, Instance, IntTy, ReifyReason, Ty, TyCtxt,
-    TypeVisitable, TypeVisitableExt, UintTy,
+    TypeSuperVisitable, TypeVisitable, TypeVisitableExt, TypeVisitor, UintTy,
 };
 use rustc_span::sym;
 
@@ -32,11 +32,13 @@ pub(super) fn mangle<'tcx>(
     // FIXME(eddyb) this should ideally not be needed.
     let args = tcx.normalize_erasing_regions(ty::TypingEnv::fully_monomorphized(), instance.args);
 
+    let instance = Instance { args, ..instance };
     let prefix = "_R";
     let mut p: V0SymbolMangler<'_> = V0SymbolMangler {
         tcx,
         start_offset: prefix.len(),
         is_exportable,
+        has_view: instance_has_view(instance),
         paths: FxHashMap::default(),
         types: FxHashMap::default(),
         consts: FxHashMap::default(),
@@ -50,6 +52,9 @@ pub(super) fn mangle<'tcx>(
         ty::InstanceKind::VTableShim(_) => Some("vtable"),
         ty::InstanceKind::ReifyShim(_, None) => Some("reify"),
         ty::InstanceKind::ReifyShim(_, Some(ReifyReason::FnPtr)) => Some("reify_fnptr"),
+        ty::InstanceKind::ReifyShim(_, Some(ReifyReason::ViewReceiver)) => {
+            Some("reify_view_receiver")
+        }
         ty::InstanceKind::ReifyShim(_, Some(ReifyReason::Vtable)) => Some("reify_vtable"),
 
         // FIXME(async_closures): This shouldn't be needed when we fix
@@ -78,7 +83,35 @@ pub(super) fn mangle<'tcx>(
     if let Some(instantiating_crate) = instantiating_crate {
         p.print_def_path(instantiating_crate.as_def_id(), &[]).unwrap();
     }
+    if p.has_view {
+        // Different view types can occur as generic arguments, but v0 has no tag for a view.
+        // A vendor suffix with the full instance hash keeps the symbols distinct
+        // while letting existing demanglers read the name.
+        let hash = tcx.with_stable_hashing_context(|mut hcx| {
+            let mut hasher = StableHasher::new();
+            instance.hash_stable(&mut hcx, &mut hasher);
+            hasher.finish::<Hash128>()
+        });
+        let _ = write!(p.out, ".views_{hash:032x}");
+    }
     std::mem::take(&mut p.out)
+}
+
+/// Returns whether a view-typed reference occurs in the instance kind or its generic arguments.
+fn instance_has_view<'tcx>(instance: Instance<'tcx>) -> bool {
+    struct FindView(bool);
+    impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for FindView {
+        fn visit_ty(&mut self, ty: Ty<'tcx>) {
+            if matches!(ty.kind(), ty::Ref(_, _, _, Some(_))) {
+                self.0 = true;
+            } else if !self.0 {
+                ty.super_visit_with(self);
+            }
+        }
+    }
+    let mut visitor = FindView(false);
+    instance.visit_with(&mut visitor);
+    visitor.0
 }
 
 pub fn mangle_internal_symbol<'tcx>(tcx: TyCtxt<'tcx>, item_name: &str) -> String {
@@ -96,6 +129,7 @@ pub fn mangle_internal_symbol<'tcx>(tcx: TyCtxt<'tcx>, item_name: &str) -> Strin
         tcx,
         start_offset: prefix.len(),
         is_exportable: false,
+        has_view: false,
         paths: FxHashMap::default(),
         types: FxHashMap::default(),
         consts: FxHashMap::default(),
@@ -139,6 +173,7 @@ pub(super) fn mangle_typeid_for_trait_ref<'tcx>(
         tcx,
         start_offset: 0,
         is_exportable: false,
+        has_view: false,
         paths: FxHashMap::default(),
         types: FxHashMap::default(),
         consts: FxHashMap::default(),
@@ -168,6 +203,8 @@ struct V0SymbolMangler<'tcx> {
     binders: Vec<BinderLevel>,
     out: String,
     is_exportable: bool,
+    /// Tracks views found in the instance or while printing its definition path.
+    has_view: bool,
 
     /// The length of the prefix in `out` (e.g. 2 for `_R`).
     start_offset: usize,
@@ -485,10 +522,9 @@ impl<'tcx> Printer<'tcx> for V0SymbolMangler<'tcx> {
 
             ty::Bound(..) | ty::Placeholder(_) | ty::Infer(_) | ty::Error(_) => bug!(),
 
-            // View is ignored. It's a compile-time borrow checking constraint that doesn't
-            // affect ABI or runtime representation. Two references differing only in view
-            // restrictions must have identical mangled symbols for correct linking.
-            ty::Ref(r, ty, mutbl, _view) => {
+            // An impl's self type can introduce a view absent from the instance arguments.
+            ty::Ref(r, ty, mutbl, view) => {
+                self.has_view |= view.is_some();
                 self.push(match mutbl {
                     hir::Mutability::Not => "R",
                     hir::Mutability::Mut => "Q",
@@ -746,8 +782,8 @@ impl<'tcx> Printer<'tcx> for V0SymbolMangler<'tcx> {
 
             // FIXME(valtrees): Remove the special case for `str`
             // here and fully support unsized constants.
-            // View is ignored: constant values don't include compile-time borrow checking constraints.
-            ty::Ref(_, _, mutbl, _view) => {
+            ty::Ref(_, _, mutbl, view) => {
+                self.has_view |= view.is_some();
                 self.push(match mutbl {
                     hir::Mutability::Not => "R",
                     hir::Mutability::Mut => "Q",

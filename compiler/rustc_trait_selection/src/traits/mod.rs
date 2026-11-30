@@ -833,7 +833,7 @@ fn is_impossible_associated_item(
         .infer_ctxt()
         .ignoring_regions()
         .with_next_trait_solver(true)
-        .build(TypingMode::Coherence);
+        .build(TypingMode::Coherence { ignore_reference_views: false });
     let param_env = ty::ParamEnv::empty();
     let fresh_args = infcx.fresh_args_for_item(tcx.def_span(impl_def_id), impl_def_id);
 

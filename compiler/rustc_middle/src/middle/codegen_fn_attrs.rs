@@ -25,14 +25,12 @@ impl<'tcx> TyCtxt<'tcx> {
             }
         }
 
-        // A shim created by `#[track_caller]` should not inherit any attributes
-        // that modify the symbol name. Failing to remove these attributes from
-        // the shim leads to errors like `symbol `foo` is already defined`.
-        //
-        // A `ClosureOnceShim` with the track_caller attribute does not have a symbol,
-        // and therefore can be skipped here.
-        if let InstanceKind::ReifyShim(_, _) = instance_kind
-            && attrs.flags.contains(CodegenFnAttrFlags::TRACK_CALLER)
+        // The pointer exposed to callers can refer to a shim, but a name supplied by
+        // the user still identifies the original function. Giving both the same
+        // name causes a duplicate symbol.
+        if let InstanceKind::ReifyShim(_, reason) = instance_kind
+            && (attrs.flags.contains(CodegenFnAttrFlags::TRACK_CALLER)
+                || matches!(reason, Some(crate::ty::ReifyReason::ViewReceiver)))
         {
             if attrs.flags.contains(CodegenFnAttrFlags::NO_MANGLE) {
                 attrs.to_mut().flags.remove(CodegenFnAttrFlags::NO_MANGLE);

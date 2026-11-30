@@ -51,6 +51,12 @@ fn fn_sig_for_fn_abi<'tcx>(
             let mut sig = tcx
                 .instantiate_bound_regions_with_erased(tcx.fn_sig(def_id).instantiate(tcx, args));
 
+            if let ty::InstanceKind::ReifyShim(_, Some(ty::ReifyReason::ViewReceiver)) =
+                instance.def
+            {
+                sig = tcx.full_view_receiver_sig(sig).unwrap();
+            }
+
             // Modify `fn(self, ...)` to `fn(self: *mut Self, ...)`.
             if let ty::InstanceKind::VTableShim(..) = instance.def {
                 let mut inputs_and_output = sig.inputs_and_output.to_vec();
@@ -322,6 +328,8 @@ fn arg_attrs_for_rust_scalar<'tcx>(
             // <https://github.com/rust-lang/unsafe-code-guidelines/issues/381>). If LLVM had a way
             // to say "dereferenceable on entry" we could use it here.
             attrs.pointee_size = match kind {
+                // `dereferenceable(N)` counts from the base pointer. A view may omit the first field.
+                PointerKind::SharedView { .. } | PointerKind::MutableView { .. } => Size::ZERO,
                 PointerKind::Box { .. }
                 | PointerKind::SharedRef { frozen: false }
                 | PointerKind::MutableRef { unpin: false } => Size::ZERO,
@@ -346,7 +354,8 @@ fn arg_attrs_for_rust_scalar<'tcx>(
             //
             // `&mut T` and `Box<T>` where `T: Unpin` are unique and hence `noalias`.
             let no_alias = match kind {
-                PointerKind::SharedRef { frozen } => frozen,
+                PointerKind::SharedRef { frozen } | PointerKind::SharedView { frozen } => frozen,
+                PointerKind::MutableView { allows_noalias } => allows_noalias && noalias_mut_ref,
                 PointerKind::MutableRef { unpin } => unpin && noalias_mut_ref,
                 PointerKind::Box { unpin, global } => unpin && global && noalias_for_box,
             };
@@ -356,9 +365,19 @@ fn arg_attrs_for_rust_scalar<'tcx>(
                 attrs.set(ArgAttribute::NoAlias);
             }
 
-            if matches!(kind, PointerKind::SharedRef { frozen: true }) && !is_return {
-                attrs.set(ArgAttribute::ReadOnly);
-                attrs.set(ArgAttribute::CapturesReadOnly);
+            if !is_return {
+                match kind {
+                    PointerKind::SharedRef { frozen: true } => {
+                        attrs.set(ArgAttribute::ReadOnly);
+                        attrs.set(ArgAttribute::CapturesReadOnly);
+                    }
+                    PointerKind::SharedView { frozen: true } => {
+                        // The field check establishes read-only access during the call.
+                        // We make no assumption about how the callee captures the pointer.
+                        attrs.set(ArgAttribute::ReadOnly);
+                    }
+                    _ => {}
+                }
             }
         }
     }

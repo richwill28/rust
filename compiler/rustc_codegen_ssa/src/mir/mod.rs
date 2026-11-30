@@ -457,6 +457,23 @@ fn arg_local_refs<'a, 'tcx, Bx: BuilderMethods<'a, 'tcx>>(
                 llarg_idx += 1;
             }
 
+            // EraseViews runs before monomorphization, so the MIR local can still carry
+            // views from type arguments. Erase both types for comparison and keep the
+            // local's actual MIR type. The ABI still determines how the argument is passed.
+            let local_layout = if arg.layout.ty != arg_ty
+                && bx.tcx().erase_views_for_runtime(arg.layout.ty)
+                    == bx.tcx().erase_views_for_runtime(arg_ty)
+            {
+                let layout = bx.layout_of(arg_ty);
+                assert_eq!(
+                    arg.layout.layout, layout.layout,
+                    "view erasure changed an argument's physical layout",
+                );
+                layout
+            } else {
+                arg.layout
+            };
+
             if !memory_locals.contains(local) {
                 // We don't have to cast or keep the argument in the alloca.
                 // FIXME(eddyb): We should figure out how to use llvm.dbg.value instead
@@ -464,13 +481,15 @@ fn arg_local_refs<'a, 'tcx, Bx: BuilderMethods<'a, 'tcx>>(
                 let local = |op| LocalRef::Operand(op);
                 match arg.mode {
                     PassMode::Ignore => {
-                        return local(OperandRef::zero_sized(arg.layout));
+                        return local(OperandRef::zero_sized(local_layout));
                     }
                     PassMode::Direct(_) => {
                         let llarg = bx.get_param(llarg_idx);
                         llarg_idx += 1;
                         return local(OperandRef::from_immediate_or_packed_pair(
-                            bx, llarg, arg.layout,
+                            bx,
+                            llarg,
+                            local_layout,
                         ));
                     }
                     PassMode::Pair(..) => {
@@ -479,7 +498,7 @@ fn arg_local_refs<'a, 'tcx, Bx: BuilderMethods<'a, 'tcx>>(
 
                         return local(OperandRef {
                             val: OperandValue::Pair(a, b),
-                            layout: arg.layout,
+                            layout: local_layout,
                             move_annotation: None,
                         });
                     }
@@ -494,17 +513,17 @@ fn arg_local_refs<'a, 'tcx, Bx: BuilderMethods<'a, 'tcx>>(
                     // in a temporary alloca and gave it up.
                     // FIXME: lifetimes
                     if let Some(pointee_align) = attrs.pointee_align
-                        && pointee_align < arg.layout.align.abi
+                        && pointee_align < local_layout.align.abi
                     {
                         // ...unless the argument is underaligned, then we need to copy it to
                         // a higher-aligned alloca.
-                        let tmp = PlaceRef::alloca(bx, arg.layout);
+                        let tmp = PlaceRef::alloca(bx, local_layout);
                         bx.store_fn_arg(arg, &mut llarg_idx, tmp);
                         LocalRef::Place(tmp)
                     } else {
                         let llarg = bx.get_param(llarg_idx);
                         llarg_idx += 1;
-                        LocalRef::Place(PlaceRef::new_sized(llarg, arg.layout))
+                        LocalRef::Place(PlaceRef::new_sized(llarg, local_layout))
                     }
                 }
                 // Unsized indirect arguments
@@ -517,12 +536,12 @@ fn arg_local_refs<'a, 'tcx, Bx: BuilderMethods<'a, 'tcx>>(
                     llarg_idx += 1;
                     let indirect_operand = OperandValue::Pair(llarg, llextra);
 
-                    let tmp = PlaceRef::alloca_unsized_indirect(bx, arg.layout);
+                    let tmp = PlaceRef::alloca_unsized_indirect(bx, local_layout);
                     indirect_operand.store(bx, tmp);
                     LocalRef::UnsizedPlace(tmp)
                 }
                 _ => {
-                    let tmp = PlaceRef::alloca(bx, arg.layout);
+                    let tmp = PlaceRef::alloca(bx, local_layout);
                     bx.store_fn_arg(arg, &mut llarg_idx, tmp);
                     LocalRef::Place(tmp)
                 }

@@ -79,6 +79,13 @@ impl<'tcx> TypeRelation<TyCtxt<'tcx>> for TypeRelating<'_, 'tcx> {
         self.infcx.tcx
     }
 
+    fn ignore_reference_views(&self) -> bool {
+        matches!(
+            self.infcx.typing_mode(),
+            ty::TypingMode::Coherence { ignore_reference_views: true }
+        )
+    }
+
     fn relate_item_args(
         &mut self,
         item_def_id: rustc_hir::def_id::DefId,

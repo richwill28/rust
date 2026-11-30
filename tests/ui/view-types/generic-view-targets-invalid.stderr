@@ -1,0 +1,42 @@
+error: only reference types to structs can be enriched with a view
+  --> $DIR/generic-view-targets-invalid.rs:5:29
+   |
+LL | fn abstract_parameter<T>(x: &{a} T) {}
+   |                             ^^^^^^ view not allowed here
+   |
+   = note: views can only be used with struct types
+
+error: only reference types to structs can be enriched with a view
+  --> $DIR/generic-view-targets-invalid.rs:8:33
+   |
+LL | fn abstract_return<T>(x: &T) -> &{a} T {
+   |                                 ^^^^^^ view not allowed here
+   |
+   = note: views can only be used with struct types
+
+error: only reference types to structs can be enriched with a view
+  --> $DIR/generic-view-targets-invalid.rs:15:25
+   |
+LL | fn abstract_alias<T>(x: &{a} Identity<T>) {}
+   |                         ^^^^^^^^^^^^^^^^ view not allowed here
+   |
+   = note: views can only be used with struct types
+
+error: only reference types to structs can be enriched with a view
+  --> $DIR/generic-view-targets-invalid.rs:19:19
+   |
+LL |     fn inspect(x: &{a} Self) {}
+   |                   ^^^^^^^^^ view not allowed here
+   |
+   = note: views can only be used with struct types
+
+error: only reference types to structs can be enriched with a view
+  --> $DIR/generic-view-targets-invalid.rs:27:33
+   |
+LL | fn associated<T: Associated>(x: &{a} T::Value) {}
+   |                                 ^^^^^^^^^^^^^ view not allowed here
+   |
+   = note: views can only be used with struct types
+
+error: aborting due to 5 previous errors
+

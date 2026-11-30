@@ -1,0 +1,26 @@
+error[E0631]: type mismatch in function arguments
+  --> $DIR/callback-view-projection-incompatible.rs:32:25
+   |
+LL |     fn id(&{id} self) -> u32 {
+   |     ------------------------ found signature defined here
+...
+LL |     require(Some(part), Entry::id);
+   |     -------             ^^^^^^^^^ expected due to this
+   |     |
+   |     required by a bound introduced by this call
+   |
+   = note: expected function signature `fn(&{other}Entry) -> _`
+              found function signature `fn(&{id}Entry) -> _`
+note: required by a bound in `require`
+  --> $DIR/callback-view-projection-incompatible.rs:27:26
+   |
+LL | fn require<S: Source, F: Fn(S::Input) -> u32>(_: S, _: F) {}
+   |                          ^^^^^^^^^^^^^^^^^^^ required by this bound in `require`
+help: consider wrapping the function in a closure
+   |
+LL |     require(Some(part), |arg0: &{other} Entry| Entry::id(arg0));
+   |                         ++++++++++++++++++++++          ++++++
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0631`.

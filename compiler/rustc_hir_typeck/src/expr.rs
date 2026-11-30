@@ -737,11 +737,12 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             return Ty::new_error(self.tcx, guar);
         }
 
-        // Check view constraints on field accesses in the operand.
-        if let hir::ExprKind::Field(..) = oprnd.kind {
-            if let Err(guar) = self.check_field_access_satisfies_view(oprnd) {
-                return Ty::new_error(self.tcx, guar);
-            }
+        // When the expected type supplies a view, the borrow checker checks the selected fields.
+        if let ExprKind::Field(..) = oprnd.kind
+            && !(kind == hir::BorrowKind::Ref && expected_view.is_some())
+            && let Err(guar) = self.check_field_access_satisfies_view(oprnd)
+        {
+            return Ty::new_error(self.tcx, guar);
         }
 
         match kind {
@@ -3001,19 +3002,19 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let base_ty = self.check_expr(base);
         let base_ty = self.structurally_resolve_type(base.span, base_ty);
 
-        // Check view constraints, but only on the outermost field access in a chain.
-        // For a chain like `r.a.b`, the HIR is Field(Field(r, a), b). When processing
-        // the inner Field(r, a), its parent is another Field, the check must be skipped
-        // there because the access path would be the incomplete [a], which may not satisfy
-        // a view like {a.b}. The check on the outer Field(r.a, b) produces the full
-        // path [a, b] and makes the correct decision.
-        if !matches!(
-            self.tcx.parent_hir_node(expr.hir_id),
-            hir::Node::Expr(hir::Expr { kind: hir::ExprKind::Field(..), .. })
-        ) {
-            if let Err(guar) = self.check_field_access_satisfies_view(expr) {
-                return Ty::new_error(self.tcx, guar);
-            }
+        // In `s.inner.x`, check the complete field path. For `s.inner.read_x()`, method
+        // lookup determines which fields the call borrows. An explicit borrow can also
+        // get its view from the expected type.
+        let check_view_here = match self.tcx.parent_hir_node(expr.hir_id) {
+            hir::Node::Expr(parent) => match parent.kind {
+                ExprKind::Field(..) | ExprKind::AddrOf(..) => false,
+                ExprKind::MethodCall(_, receiver, ..) => receiver.hir_id != expr.hir_id,
+                _ => true,
+            },
+            _ => true,
+        };
+        if check_view_here && let Err(guar) = self.check_field_access_satisfies_view(expr) {
+            return Ty::new_error(self.tcx, guar);
         }
 
         // Whether we are trying to access a private field. Used for error reporting.

@@ -1,0 +1,50 @@
+error: access is not permitted by reference type `&{b} S`
+  --> $DIR/permission-access-denied.rs:18:9
+   |
+LL |         self.get_a()
+   |         ^^^^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&mut {mut b} S`
+  --> $DIR/permission-access-denied.rs:26:9
+   |
+LL |         self.full();
+   |         ^^^^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&{a} S`
+  --> $DIR/permission-access-denied.rs:31:5
+   |
+LL |     (*s).b
+   |     ^^^^^^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&{a} S`
+  --> $DIR/permission-access-denied.rs:39:5
+   |
+LL |     identity(s).b
+   |     ^^^^^^^^^^^^^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&{a} S`
+  --> $DIR/permission-access-denied.rs:43:5
+   |
+LL |     *s
+   |     ^^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&mut {mut a} S`
+  --> $DIR/permission-access-denied.rs:47:5
+   |
+LL |     *s = S { a: 1, b: 2 };
+   |     ^^^^^^^^^^^^^^^^^^^^^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&mut {mut a} S`
+  --> $DIR/permission-access-denied.rs:51:31
+   |
+LL |     let _ = std::mem::replace(s, S { a: 1, b: 2 });
+   |                               ^ this access exceeds the view's permissions
+
+error: access is not permitted by reference type `&{inner.a} Nested`
+  --> $DIR/permission-access-denied.rs:61:5
+   |
+LL |     (*s).inner.b
+   |     ^^^^^^^^^^^^ this access exceeds the view's permissions
+
+error: aborting due to 8 previous errors
+

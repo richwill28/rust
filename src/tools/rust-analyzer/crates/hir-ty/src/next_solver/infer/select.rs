@@ -409,7 +409,7 @@ fn to_selection<'db>(cand: InspectCandidate<'_, 'db>) -> Option<Selection<'db>> 
             }
         },
         ProbeKind::NormalizedSelfTyAssembly
-        | ProbeKind::UnsizeAssembly
+        | ProbeKind::NormalizedNonSelfTyAssembly
         | ProbeKind::ProjectionCompatibility
         | ProbeKind::OpaqueTypeStorageLookup { result: _ }
         | ProbeKind::Root { result: _ }

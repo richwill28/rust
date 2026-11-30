@@ -19,7 +19,8 @@ use rustc_middle::traits::solve::{CandidateSource, Certainty, Goal};
 use rustc_middle::traits::specialization_graph::OverlapMode;
 use rustc_middle::ty::fast_reject::DeepRejectCtxt;
 use rustc_middle::ty::{
-    self, Ty, TyCtxt, TypeSuperVisitable, TypeVisitable, TypeVisitableExt, TypeVisitor, TypingMode,
+    self, Ty, TyCtxt, TypeFoldable, TypeSuperVisitable, TypeVisitable, TypeVisitableExt,
+    TypeVisitor, TypingMode,
 };
 pub use rustc_next_trait_solver::coherence::*;
 use rustc_next_trait_solver::solve::SolverDelegateEvalExt;
@@ -263,7 +264,7 @@ fn overlap<'tcx>(
         .infer_ctxt()
         .skip_leak_check(skip_leak_check.is_yes())
         .with_next_trait_solver(tcx.next_trait_solver_in_coherence())
-        .build(TypingMode::Coherence);
+        .build(TypingMode::Coherence { ignore_reference_views: is_of_trait });
     let selcx = &mut SelectionContext::new(&infcx);
     if track_ambiguity_causes.is_yes() {
         selcx.enable_tracking_intercrate_ambiguity_causes();
@@ -496,9 +497,10 @@ fn impl_intersection_has_negative_obligation(
 ) -> bool {
     debug!("negative_impl(impl1_def_id={:?}, impl2_def_id={:?})", impl1_def_id, impl2_def_id);
 
-    // N.B. We need to unify impl headers *with* intercrate mode, even if proving negative predicates
-    // do not need intercrate mode enabled.
-    let ref infcx = tcx.infer_ctxt().with_next_trait_solver(true).build(TypingMode::Coherence);
+    let ref infcx = tcx
+        .infer_ctxt()
+        .with_next_trait_solver(true)
+        .build(TypingMode::Coherence { ignore_reference_views: false });
     let root_universe = infcx.universe();
     assert_eq!(root_universe, ty::UniverseIndex::ROOT);
 
@@ -511,7 +513,7 @@ fn impl_intersection_has_negative_obligation(
     // Equate the headers to find their intersection (the general type, with infer vars,
     // that may apply both impls).
     let Some(equate_obligations) =
-        equate_impl_headers(infcx, param_env, &impl1_header, &impl2_header)
+        equate_headers_for_negative_proof(infcx, param_env, &impl1_header, &impl2_header)
     else {
         return false;
     };
@@ -534,6 +536,71 @@ fn impl_intersection_has_negative_obligation(
     util::elaborate(tcx, tcx.predicates_of(impl2_def_id).instantiate(tcx, impl2_header.impl_args))
         .elaborate_sized()
         .any(|(clause, _)| try_prove_negated_where_clause(infcx, clause, param_env))
+}
+
+/// Keep the view of a type variable only if ordinary equality establishes it.
+/// If the headers intersect only after overlooking views, a variable can have
+/// several possible views. None of those views alone can justify an explicit
+/// negative bound. Preserve the other constraints while proving that bound.
+fn equate_headers_for_negative_proof<'tcx>(
+    infcx: &InferCtxt<'tcx>,
+    param_env: ty::ParamEnv<'tcx>,
+    impl1: &ImplHeader<'tcx>,
+    impl2: &ImplHeader<'tcx>,
+) -> Option<PredicateObligations<'tcx>> {
+    let (Some(lhs), Some(rhs)) = (impl1.trait_ref, impl2.trait_ref) else {
+        return equate_impl_headers(infcx, param_env, impl1, impl2);
+    };
+    let headers = (lhs, rhs);
+    // A lazy projection may reveal a view even if none appears in the source.
+    let has_aliases = headers.has_aliases();
+    let viewed_refs: Vec<_> = lhs
+        .args
+        .iter()
+        .chain(rhs.args.iter())
+        .flat_map(|arg| arg.walk())
+        .filter_map(|arg| arg.as_type())
+        .filter(|ty| matches!(ty.kind(), ty::Ref(_, _, _, Some(_))))
+        .collect();
+    if !has_aliases && viewed_refs.is_empty() {
+        return equate_impl_headers(infcx, param_env, impl1, impl2);
+    }
+
+    let exact = infcx.commit_if_ok(|_| {
+        let obligations = equate_impl_headers(infcx, param_env, impl1, impl2).ok_or(())?;
+        // A deferred equality may still reveal two different views.
+        if obligations.is_empty() { Ok(obligations) } else { Err(()) }
+    });
+    if let Ok(obligations) = exact {
+        return Some(obligations);
+    }
+
+    // Make each potentially view-dependent occurrence independent. The caller
+    // replaces the remaining inference variables with universal placeholders,
+    // so the negative proof must cover every choice of view.
+    let fast_reject = DeepRejectCtxt::relate_infer_infer(infcx.tcx);
+    let (lhs, rhs) = headers.fold_with(&mut ty::BottomUpFolder {
+        tcx: infcx.tcx,
+        ty_op: |ty: Ty<'tcx>| match ty.kind() {
+            ty::Ref(..)
+                if has_aliases
+                    || viewed_refs
+                        .iter()
+                        .any(|&viewed| fast_reject.types_may_unify(ty, viewed)) =>
+            {
+                infcx.next_ty_var(DUMMY_SP)
+            }
+            ty::Alias(..) => infcx.next_ty_var(DUMMY_SP),
+            _ => ty,
+        },
+        lt_op: |r| r,
+        ct_op: |c| c,
+    });
+    infcx
+        .at(&ObligationCause::dummy(), param_env)
+        .eq(DefineOpaqueTypes::Yes, lhs, rhs)
+        .ok()
+        .map(|ok| ok.obligations)
 }
 
 fn plug_infer_with_placeholders<'tcx>(

@@ -476,3 +476,12 @@ pub(crate) struct TailExprDropOrder {
     #[label]
     pub borrowed: Span,
 }
+
+#[derive(Diagnostic)]
+#[diag(borrowck_view_access_denied)]
+pub(crate) struct ViewAccessDenied<'tcx> {
+    #[primary_span]
+    #[label]
+    pub span: Span,
+    pub reference_ty: Ty<'tcx>,
+}

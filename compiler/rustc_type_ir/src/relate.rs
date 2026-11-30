@@ -68,6 +68,11 @@ impl<I: Interner> VarianceDiagInfo<I> {
 pub trait TypeRelation<I: Interner>: Sized {
     fn cx(&self) -> I;
 
+    /// Whether reference views are ignored when checking for overlapping trait impls.
+    fn ignore_reference_views(&self) -> bool {
+        false
+    }
+
     /// Generic relation routine suitable for most anything.
     fn relate<T: Relate<I>>(&mut self, a: T, b: T) -> RelateResult<I, T> {
         Relate::relate(self, a, b)
@@ -473,9 +478,11 @@ pub fn structurally_relate_tys<I: Interner, R: TypeRelation<I>>(
                 return Err(TypeError::Mutability);
             }
 
-            // Views must be semantically equivalent to unify (same field set, order-independent).
-            // None represents a maximally permissive view.
-            if !cx.views_may_unify(a_view, a, a_mutbl, b_view, b, b_mutbl) {
+            // Ordinary unification compares views; trait impl overlap ignores them.
+            if (a_view.is_some() || b_view.is_some())
+                && !relation.ignore_reference_views()
+                && !cx.views_may_unify(a_view, a, a_mutbl, b_view, b, b_mutbl)
+            {
                 return Err(TypeError::Sorts(ExpectedFound::new(a, b)));
             }
 

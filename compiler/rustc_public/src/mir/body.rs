@@ -980,6 +980,9 @@ pub enum PointerCoercion {
     /// Go from a fn-item type to a fn-pointer type.
     ReifyFnPointer,
 
+    /// Reify a method through an adapter that reborrows its receiver with a view.
+    ReifyViewReceiver,
+
     /// Go from a safe fn pointer to an unsafe fn pointer.
     UnsafeFnPointer,
 

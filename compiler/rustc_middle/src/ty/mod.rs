@@ -146,6 +146,7 @@ mod context;
 mod diagnostics;
 mod elaborate_impl;
 mod erase_regions;
+mod erase_views;
 mod fold;
 mod generic_args;
 mod generics;

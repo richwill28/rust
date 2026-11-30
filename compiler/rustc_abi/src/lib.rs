@@ -2124,6 +2124,10 @@ pub enum PointerKind {
     SharedRef { frozen: bool },
     /// Mutable reference. `unpin` indicates the absence of any pinned data.
     MutableRef { unpin: bool },
+    /// Shared view. `frozen` means the selected fields cannot change through a shared reference.
+    SharedView { frozen: bool },
+    /// Mutable view. `allows_noalias` accounts for the selected fields and their permissions.
+    MutableView { allows_noalias: bool },
     /// Box. `unpin` indicates the absence of any pinned data. `global` indicates whether this box
     /// uses the global allocator or a custom one.
     Box { unpin: bool, global: bool },
@@ -2138,7 +2142,8 @@ pub struct PointeeInfo {
     /// If this is `None`, then this is a raw pointer, so size and alignment are not guaranteed to
     /// be reliable.
     pub safe: Option<PointerKind>,
-    /// If `safe` is `Some`, then the pointer is either null or dereferenceable for this many bytes.
+    /// Layout size of the pointee, including any fields omitted from a view.
+    /// The pointer kind determines whether codegen can mark this many bytes as dereferenceable.
     /// On a function argument, "dereferenceable" here means "dereferenceable for the entire duration
     /// of this function call", i.e. it is UB for the memory that this pointer points to be freed
     /// while this function is still running.

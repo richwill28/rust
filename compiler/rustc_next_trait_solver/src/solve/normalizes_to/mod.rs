@@ -276,7 +276,7 @@ where
                         // would be relevant if any of the nested goals refer to the `term`.
                         // This is not the case here and we only prefer adding an ambiguous
                         // nested goal for consistency.
-                        ty::TypingMode::Coherence => {
+                        ty::TypingMode::Coherence { .. } => {
                             ecx.add_goal(GoalSource::Misc, goal.with(cx, PredicateKind::Ambiguous));
                             return ecx
                                 .evaluate_added_goals_and_make_canonical_response(Certainty::Yes);
@@ -316,7 +316,7 @@ where
                         // would be relevant if any of the nested goals refer to the `term`.
                         // This is not the case here and we only prefer adding an ambiguous
                         // nested goal for consistency.
-                        ty::TypingMode::Coherence => {
+                        ty::TypingMode::Coherence { .. } => {
                             ecx.add_goal(GoalSource::Misc, goal.with(cx, PredicateKind::Ambiguous));
                             return then(ecx, Certainty::Yes);
                         }
@@ -429,6 +429,7 @@ where
         ecx: &mut EvalCtxt<'_, D>,
         goal: Goal<I, Self>,
         goal_kind: ty::ClosureKind,
+        expected_args: I::Ty,
     ) -> Result<Candidate<I>, NoSolution> {
         let cx = ecx.cx();
         let tupled_inputs_and_output =
@@ -436,6 +437,7 @@ where
                 cx,
                 goal.predicate.self_ty(),
                 goal_kind,
+                || expected_args,
             )? {
                 Some(tupled_inputs_and_output) => tupled_inputs_and_output,
                 None => {
@@ -472,6 +474,7 @@ where
         ecx: &mut EvalCtxt<'_, D>,
         goal: Goal<I, Self>,
         goal_kind: ty::ClosureKind,
+        expected_args: I::Ty,
     ) -> Result<Candidate<I>, NoSolution> {
         let cx = ecx.cx();
 
@@ -486,6 +489,7 @@ where
                 goal.predicate.self_ty(),
                 goal_kind,
                 env_region,
+                || expected_args,
             )?;
         let AsyncCallableRelevantTypes {
             tupled_inputs_ty,

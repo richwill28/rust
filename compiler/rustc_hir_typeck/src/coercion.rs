@@ -1001,9 +1001,24 @@ impl<'f, 'tcx> Coerce<'f, 'tcx> {
             self.at(&self.cause, self.param_env).normalize(b);
 
         match b.kind() {
-            ty::FnPtr(_, b_hdr) => {
+            ty::FnPtr(sig_b, b_hdr) => {
                 let mut a_sig = a.fn_sig(self.tcx);
+                let mut reify = PointerCoercion::ReifyFnPointer;
                 if let ty::FnDef(def_id, _) = *a.kind() {
+                    if let Some(receiver) = sig_b.with(*b_hdr).inputs().skip_binder().first()
+                        && let Some(sig) = a_sig
+                            .map_bound(|sig| {
+                                self.tcx.view_receiver_adapter_sig(
+                                    def_id,
+                                    sig,
+                                    self.shallow_resolve(*receiver),
+                                )
+                            })
+                            .transpose()
+                    {
+                        a_sig = sig;
+                        reify = PointerCoercion::ReifyViewReceiver;
+                    }
                     // Intrinsics are not coercible to function pointers
                     if self.tcx.intrinsic(def_id).is_some() {
                         return Err(TypeError::IntrinsicCast);
@@ -1035,11 +1050,8 @@ impl<'f, 'tcx> Coerce<'f, 'tcx> {
                     self.at(&self.cause, self.param_env).normalize(a_sig);
                 obligations.extend(o1);
 
-                let InferOk { value, obligations: o2 } = self.coerce_from_safe_fn(
-                    a_sig,
-                    b,
-                    Some(Adjust::Pointer(PointerCoercion::ReifyFnPointer)),
-                )?;
+                let InferOk { value, obligations: o2 } =
+                    self.coerce_from_safe_fn(a_sig, b, Some(Adjust::Pointer(reify)))?;
 
                 obligations.extend(o2);
                 Ok(InferOk { value, obligations })
@@ -1249,6 +1261,83 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         })
     }
 
+    /// Find an ordinary receiver signature to which each callable can be coerced.
+    /// An earlier arm may already have caused reification, e.g. the first two methods in
+    /// `[S::get_x, S::get_x_again, read_whole]`. Revisit the original items in that case.
+    fn common_view_fn_pointer<E: AsCoercionSite>(
+        &self,
+        cause: &ObligationCause<'tcx>,
+        exprs: &[E],
+        prev_ty: Ty<'tcx>,
+        new: &hir::Expr<'_>,
+        new_ty: Ty<'tcx>,
+        (a_sig, b_sig): (ty::PolyFnSig<'tcx>, ty::PolyFnSig<'tcx>),
+    ) -> RelateResult<'tcx, Ty<'tcx>> {
+        let full = |sig: ty::PolyFnSig<'tcx>| {
+            sig.map_bound(|s| self.tcx.full_view_receiver_sig(s)).transpose()
+        };
+        let (a, b) = (full(a_sig), full(b_sig));
+        if a.is_none() && b.is_none() {
+            return Err(TypeError::Mismatch);
+        }
+
+        let already_reified = prev_ty.is_fn_ptr();
+        if already_reified && exprs.is_empty() {
+            return Err(TypeError::Mismatch);
+        }
+        let (lub, adjustments, next) = self.commit_if_ok(|_| -> RelateResult<'tcx, _> {
+            let lub = self.at(cause, self.param_env).lub(a.unwrap_or(a_sig), b.unwrap_or(b_sig))?;
+            let target = Ty::new_fn_ptr(self.tcx, lub.value);
+            let coerce = Coerce::new(self, cause.clone(), AllowTwoPhase::No, true);
+            let mut adjustments = Vec::with_capacity(exprs.len());
+            for expr in exprs {
+                let expr = expr.as_coercion_site();
+                let item = if already_reified {
+                    let results = self.typeck_results.borrow();
+                    // Revisit callable items and diverging arms. A stored pointer
+                    // has no method identity to reify.
+                    let item = results.expr_ty(expr);
+                    if !matches!(
+                        (item.kind(), results.expr_adjustments(expr)),
+                        (
+                            ty::FnDef(..),
+                            [Adjustment {
+                                kind: Adjust::Pointer(PointerCoercion::ReifyFnPointer),
+                                ..
+                            }]
+                        ) | (
+                            ty::Closure(..),
+                            [Adjustment {
+                                kind: Adjust::Pointer(PointerCoercion::ClosureFnPointer(_)),
+                                ..
+                            }]
+                        ) | (ty::Never, [Adjustment { kind: Adjust::NeverToAny, .. }])
+                    ) {
+                        return Err(TypeError::Mismatch);
+                    }
+                    item
+                } else {
+                    prev_ty
+                };
+                adjustments.push(coerce.coerce(item, target)?);
+            }
+            let next = coerce.coerce(new_ty, target)?;
+            Ok((lub, adjustments, next))
+        })?;
+
+        for (expr, adjustment) in exprs.iter().zip(adjustments) {
+            let expr = expr.as_coercion_site();
+            let (adjustment, _) = self.register_infer_ok_obligations(adjustment);
+            if already_reified {
+                self.typeck_results.borrow_mut().adjustments_mut().remove(expr.hir_id);
+            }
+            self.apply_adjustments(expr, adjustment);
+        }
+        let (next, _) = self.register_infer_ok_obligations(next);
+        self.apply_adjustments(new, next);
+        Ok(Ty::new_fn_ptr(self.tcx, self.register_infer_ok_obligations(lub)))
+    }
+
     /// Given some expressions, their known unified type and another expression,
     /// tries to unify the types, potentially inserting coercions on any of the
     /// provided expressions and returns their LUB (aka "common supertype").
@@ -1362,10 +1451,28 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         if let (Some(a_sig), Some(b_sig)) = (a_sig, b_sig) {
             // The signature must match.
             let (a_sig, b_sig) = self.normalize(new.span, (a_sig, b_sig));
-            let sig = self
-                .at(cause, self.param_env)
-                .lub(a_sig, b_sig)
-                .map(|ok| self.register_infer_ok_obligations(ok))?;
+            let sig = match self.commit_if_ok(|_| self.at(cause, self.param_env).lub(a_sig, b_sig))
+            {
+                Ok(ok) => self.register_infer_ok_obligations(ok),
+                Err(err) => {
+                    // Try an ordinary receiver only after the original signatures fail,
+                    // so methods with the same view retain their declared receiver.
+                    if (matches!(prev_ty.kind(), ty::FnDef(..))
+                        || matches!(new_ty.kind(), ty::FnDef(..)))
+                        && let Ok(target) = self.common_view_fn_pointer(
+                            cause,
+                            exprs,
+                            prev_ty,
+                            new,
+                            new_ty,
+                            (a_sig, b_sig),
+                        )
+                    {
+                        return Ok(target);
+                    }
+                    return Err(err);
+                }
+            };
 
             // Reify both sides and return the reified fn pointer type.
             let fn_ptr = Ty::new_fn_ptr(self.tcx, sig);
@@ -1432,6 +1539,27 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                     return Ok(target);
                 }
                 Err(e) => first_error = Some(e),
+            }
+        }
+
+        if let ty::FnPtr(sig, hdr) = prev_ty.kind()
+            && let Some(receiver) = sig.skip_binder().inputs().first()
+            && matches!(receiver.kind(), ty::Ref(_, _, _, Some(_)))
+        {
+            let new_sig = match *new_ty.kind() {
+                ty::FnDef(..) => Some(new_ty.fn_sig(self.tcx)),
+                ty::Closure(_, args) => {
+                    Some(self.tcx.signature_unclosure(args.as_closure().sig(), hdr.safety))
+                }
+                _ => None,
+            };
+            if let Some(new_sig) = new_sig {
+                let sigs = self.normalize(new.span, (sig.with(*hdr), new_sig));
+                if let Ok(target) =
+                    self.common_view_fn_pointer(cause, exprs, prev_ty, new, new_ty, sigs)
+                {
+                    return Ok(target);
+                }
             }
         }
 

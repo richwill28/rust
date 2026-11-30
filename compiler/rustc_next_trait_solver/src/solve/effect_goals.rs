@@ -139,7 +139,7 @@ where
         let certainty = match impl_polarity {
             ty::ImplPolarity::Negative => return Err(NoSolution),
             ty::ImplPolarity::Reservation => match ecx.typing_mode() {
-                TypingMode::Coherence => Certainty::AMBIGUOUS,
+                TypingMode::Coherence { .. } => Certainty::AMBIGUOUS,
                 TypingMode::Analysis { .. }
                 | TypingMode::Borrowck { .. }
                 | TypingMode::PostBorrowckAnalysis { .. }
@@ -275,6 +275,7 @@ where
         ecx: &mut EvalCtxt<'_, D>,
         goal: Goal<I, Self>,
         _kind: rustc_type_ir::ClosureKind,
+        _expected_args: I::Ty,
     ) -> Result<Candidate<I>, NoSolution> {
         let cx = ecx.cx();
 
@@ -318,6 +319,7 @@ where
         _ecx: &mut EvalCtxt<'_, D>,
         _goal: Goal<I, Self>,
         _kind: rustc_type_ir::ClosureKind,
+        _expected_args: I::Ty,
     ) -> Result<Candidate<I>, NoSolution> {
         todo!("AsyncFn* are not yet const")
     }

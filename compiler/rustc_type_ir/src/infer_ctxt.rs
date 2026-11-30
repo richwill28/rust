@@ -35,7 +35,12 @@ pub enum TypingMode<I: Interner> {
     ///
     /// We also have to be careful when generalizing aliases inside of higher-ranked
     /// types to not unnecessarily constrain any inference variables.
-    Coherence,
+    Coherence {
+        /// Trait implementations cannot use views to distinguish themselves. Keep
+        /// this choice in the typing mode so it also applies when a nested goal
+        /// compares types, for example after normalizing an associated type.
+        ignore_reference_views: bool,
+    },
     /// Analysis includes type inference, checking that items are well-formed, and
     /// pretty much everything else which may emit proper type errors to the user.
     ///
